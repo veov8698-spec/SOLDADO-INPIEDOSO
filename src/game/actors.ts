@@ -130,7 +130,7 @@ export class Player {
   fire(ctx: Ctx) {
     this.ammo--; this.cooldown = 0.9; this.fireT = 0; this.recoil = 1;
     const m = this.muzzleWorld(), d = this.barrelDir();
-    ctx.fx.muzzleFlash(m, d); sfx.shotgun(); ctx.shake(1.3); ctx.camKick(0.045);
+    ctx.fx.muzzleFlash(m, d); sfx.shotgun(); ctx.shake(2.15); ctx.camKick(0.088);
     this.sched(0.55, () => { const p = this.shotgun.localToWorld(new V3(-0.025, 0.075, 0.14).multiplyScalar(SHOTGUN_SCALE)); const r = new V3(-1, 0.12, 0.08).transformDirection(this.shotgun.matrixWorld); ctx.fx.ejectShell(p, r, new V3(0, 1, 0)); sfx.equip(); });
     const up = new V3(0, 1, 0), right = new V3().crossVectors(d, up).normalize(), u2 = new V3().crossVectors(right, d).normalize();
     for (let i = 0; i < 9; i++) {
@@ -193,13 +193,14 @@ export class Player {
     if (this.fireQueued && this.time - (this.fireQ || 0) > 1.7) this.fireQueued = false;
     if (inp.pressed('KeyR') && this.reloadT <= 0 && this.ammo < 8 && this.reserve > 0 && !this.dead) { this.reloadT = 2.3; sfx.reload(); }
     if (this.reloadT > 0) { this.reloadT -= dt; if (this.reloadT <= 0) { const n = Math.min(8 - this.ammo, this.reserve); this.ammo += n; this.reserve -= n; } }
-    const raiseT = (this.aiming || this.fireT < 0.9 || this.fireQueued) && this.reloadT <= 0 && this.gunHold > 0.7 ? 1 : 0;
-    this.raise += clamp(raiseT - this.raise, -dt * 2.6, dt * 8);
-    if (this.fireQueued && this.raise > 0.85 && this.cooldown <= 0 && this.reloadT <= 0 && this.gunHold > 0.9 && (!this.atk || this.atkT > this.atk.hit[1])) {
+    const raiseT = (this.aiming || this.fireT < 1.05 || this.fireQueued) && this.reloadT <= 0 && this.gunHold > 0.7 ? 1 : 0;
+    // Smooth weighty raise (feels the heavy steel shotgun lifting cleanly into shooting stance & settling back down)
+    this.raise += clamp(raiseT - this.raise, -dt * 1.9, dt * 4.6);
+    if (this.fireQueued && this.raise > 0.8 && this.cooldown <= 0 && this.reloadT <= 0 && this.gunHold > 0.9 && (!this.atk || this.atkT > this.atk.hit[1])) {
       this.fireQueued = false;
       if (this.ammo > 0) this.fire(ctx); else { sfx.empty(); if (this.reserve > 0) { this.reloadT = 2.3; sfx.reload(); } else ctx.msg('Sem munição'); }
     }
-    this.recoil = Math.max(0, this.recoil - dt * 3.4);
+    this.recoil = Math.max(0, this.recoil - dt * 3.1);
 
     // ----- jump -----
     if (inp.pressed('Space') && this.grounded && !busy && this.landT < 0.5 && this.stam >= 8) { this.vy = 6.9; this.grounded = false; this.stam -= 8; this.stamDelay = 0.8; sfx.jump(); }
@@ -237,13 +238,22 @@ export class Player {
     }
     this.stanceV += ((this.atk || this.debugAttack ? (this.atk?.stance ?? 1) : 0) - this.stanceV) * (1 - Math.exp(-8 * dt));
 
-    // ----- facing (free 360° camera when idle; crisp turning toward movement direction on WASD; face cam when aiming) -----
+    // ----- facing (ZERO-JITTER smooth exponential damping — rock steady when aiming/shooting & walking!) -----
     if (!this.atk && !this.dead && this.dodgeT <= 0) {
-      const fireFace = this.fireT < 0.85 || this.fireQueued; let tg = this.yaw, rate = 0;
-      if (this.aiming || fireFace) { tg = cy; rate = 11; }
-      else if (moving) { tg = Math.atan2(dir.x, dir.z); rate = this.sprinting ? 5.5 : this.running ? 7.0 : 8.5; }
-      const dy = angDiff(this.yaw, tg); const step = clamp(dy, -rate * dt, rate * dt); this.yaw += step; this.turnRate = this.turnRate * 0.8 + (step / dt) * 0.2;
-    } else this.turnRate *= 0.85;
+      const fireFace = this.fireT < 1.05 || this.fireQueued;
+      let tg = this.yaw, lam = 0;
+      if (this.aiming || fireFace) { tg = cy; lam = 10.5; }
+      else if (moving) { tg = Math.atan2(dir.x, dir.z); lam = this.sprinting ? 6.5 : this.running ? 8.0 : 9.5; }
+      if (lam > 0) {
+        const dy = angDiff(this.yaw, tg);
+        const step = dy * (1 - Math.exp(-lam * dt));
+        this.yaw += step;
+        const instRate = clamp(step / Math.max(dt, 1e-3), -5, 5);
+        this.turnRate += (instRate - this.turnRate) * (1 - Math.exp(-8 * dt));
+      } else {
+        this.turnRate *= Math.exp(-10 * dt);
+      }
+    } else this.turnRate *= Math.exp(-10 * dt);
 
     // ----- integrate / collide -----
     this.pos.x += this.vel.x * dt; this.pos.z += this.vel.z * dt;
@@ -258,33 +268,51 @@ export class Player {
     p.vel.copy(vl); p.speed = Math.hypot(this.vel.x, this.vel.z);
     const acc = vl.clone().sub(this.lastVL).divideScalar(Math.max(dt, 1e-3)); this.lastVL.copy(vl); this.accel.lerp(acc, 1 - Math.exp(-10 * dt)); p.accel.copy(this.accel);
     p.grounded = this.grounded; p.vy = this.vy; p.landT = this.landT; p.crouch = this.stagger > 0 ? 0.05 : 0; p.dodge = this.dodgeT > 0 ? Math.sin(Math.min(1, (1 - this.dodgeT / 0.58) * 1.0) * Math.PI) : 0;
-    p.turnRate = this.turnRate; p.lean = this.aiming ? -0.04 : 0; p.stance = this.stanceV;
-    const stag = this.stagger > 0 ? Math.sin(clamp(this.stagger / 0.4, 0, 1) * Math.PI) : 0;
-    p.chestYaw = chestYawA + (this.aiming ? -0.12 : 0); p.chestPitch = chestPitchA - stag * 0.45 - this.recoil * 0.1 + (this.reloadT > 0 ? 0.08 : 0); p.hipsYaw = hipsYawA;
-    p.swingArms = 1;
-    const deadK = this.dead ? 1 : 0; p.crouch += deadK * 0.25;
-    // sword hand
-    this.left.off.copy(this.cur.o); this.left.q.copy(this.cur.q); this.left.hold = this.swordHold;
-    // ----- shotgun hand: ONE-HANDED right-hand grip (left arm stays down naturally at side!) -----
+    p.turnRate = this.turnRate; p.stance = this.stanceV;
+
+    // Smooth eased aim/shoot pose weight (0 = relaxed heavy low carry, 1 = heroic extended-arm side-lean firing stance!)
+    const ap = sstep(0, 1, this.raise);
     const rg = this.ch; const gp = this.gunWorldPos;
     const toAim = ctx.aimPoint.clone().sub(gp).normalize();
     const dirM = toAim.applyQuaternion(rg.holder.quaternion.clone().invert()); const dirC = dirM.applyQuaternion(rg.chestQ.clone().invert());
-    this.gunDirC.lerp(dirC, 1 - Math.exp(-18 * dt));
-    // Natural one-handed low-ready carry at right hip/side — barrel pointing straight forward (+Z), zero arm strain!
+    this.gunDirC.lerp(dirC, 1 - Math.exp(-14 * dt));
+    const aimElev = Math.asin(clamp(this.gunDirC.y, -0.7, 0.7));
+
+    p.aiming = this.aiming || ap > 0.25;
+    p.lean = -ap * 0.035;
+    const stag = this.stagger > 0 ? Math.sin(clamp(this.stagger / 0.4, 0, 1) * Math.PI) : 0;
+    // Heroic firing silhouette: bladed hips, right shoulder pushed forward, slight side lean, head locked onto aim/shot direction!
+    p.hipsYaw = hipsYawA + ap * 0.19;
+    p.chestYaw = chestYawA + ap * 0.28;
+    p.chestRoll = ap * 0.095;
+    p.chestPitch = chestPitchA - stag * 0.45 - ap * 0.035 - this.recoil * 0.12 + (this.reloadT > 0 ? 0.08 : 0);
+    p.headYaw = -ap * 0.42;
+    p.headPitch = clamp(-aimElev * 0.65, -0.45, 0.45) * ap;
+    p.swingArms = 1;
+    const deadK = this.dead ? 1 : 0; p.crouch += deadK * 0.25;
+
+    // sword hand (stays on his back when swordHold = 0)
+    this.left.off.copy(this.cur.o); this.left.q.copy(this.cur.q); this.left.hold = this.swordHold;
+
+    // ----- shotgun hand: ONE-HANDED relaxed heavy low carry -> extended-arm firing stance! -----
+    // When NOT shooting/aiming: arm hangs naturally DOWN at his right side, gently heaving the heavy steel shotgun
+    const heave = Math.sin(this.time * 1.45) * 0.012 + Math.sin(this.time * 2.9) * 0.003;
+    const walkSway = Math.sin(this.ch.phase * Math.PI * 2) * 0.018 * clamp(p.speed / 2.2, 0, 1);
     const carryO = new V3(
-      -0.055 + (this.sprinting ? 0.015 : 0),
-      -0.235 + (this.sprinting ? -0.02 : 0),
-      0.165 + (this.sprinting ? 0.02 : 0),
+      -0.075 + (this.sprinting ? 0.02 : 0),
+      -0.385 + heave + (this.sprinting ? 0.03 : 0),
+      0.085 + walkSway + (this.sprinting ? 0.04 : 0),
     );
-    const aimO = new V3(-0.02, -0.065, 0.235);
-    const o = carryO.lerp(aimO, this.raise);
-    const carryQ = aimQ(this.sprinting ? 4 : -2, this.sprinting ? -18 : -11, 0);
-    const rq = carryQ.slerp(dirQ(this.gunDirC, 0), this.raise);
-    o.z -= this.recoil * 0.06; o.y += this.recoil * 0.014;
-    rq.premultiply(new Q4().setFromAxisAngle(new V3(1, 0, 0), -this.recoil * 0.20)); // muzzle climb
-    if (this.reloadT > 0) { const u = 1 - this.reloadT / 2.3; o.set(-0.04, -0.18 + Math.sin(u * 26) * 0.008, 0.16); rq.copy(aimQ(14, 18 + Math.sin(u * 20) * 4, 0)); }
+    // Extended straight-arm shooting pose at shoulder level, pointing straight down the tactical sight!
+    const aimO = new V3(-0.01, -0.025, 0.34);
+    const o = carryO.lerp(aimO, ap);
+    const carryQ = aimQ(this.sprinting ? 4 : -5, (this.sprinting ? -34 : -42) + heave * 210, 2);
+    const rq = carryQ.slerp(dirQ(this.gunDirC, 0), ap);
+    o.z -= this.recoil * 0.085; o.y += this.recoil * 0.022;
+    rq.premultiply(new Q4().setFromAxisAngle(new V3(1, 0, 0), -this.recoil * 0.26)); // heavy shotgun muzzle climb
+    if (this.reloadT > 0) { const u = 1 - this.reloadT / 2.3; o.set(-0.04, -0.22 + Math.sin(u * 26) * 0.008, 0.16); rq.copy(aimQ(14, 14 + Math.sin(u * 20) * 4, 0)); }
     this.right.off.copy(o); this.right.q.copy(rq); this.right.hold = this.gunHold;
-    // One-handed only: left arm stays completely free and relaxed down at his side (Mixamo locomotion!)
+    // One-handed only: left arm hangs naturally at his side (Mixamo locomotion!)
     p.twoHandGun = 0;
     p.forendLocal = this.forendLocal;
     this.ch.holder.position.copy(this.pos); this.ch.holder.rotation.y = this.yaw;

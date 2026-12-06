@@ -11,11 +11,11 @@ const CinematicShader = {
     tDiffuse: { value: null as any },
     uBlur: { value: 0 }, uDir: { value: new THREE.Vector2() }, uChroma: { value: 0.0006 },
     uVig: { value: 0.55 }, uTime: { value: 0 }, uGrain: { value: 0.022 }, uDistort: { value: 0 },
-    uHurt: { value: 0 }, uFlash: { value: 0 },
+    uHurt: { value: 0 }, uFlash: { value: 0 }, uAimBlur: { value: 0 },
   },
   vertexShader: 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
   fragmentShader: `
-    uniform sampler2D tDiffuse; uniform float uBlur,uChroma,uVig,uTime,uGrain,uDistort,uHurt,uFlash; uniform vec2 uDir;
+    uniform sampler2D tDiffuse; uniform float uBlur,uChroma,uVig,uTime,uGrain,uDistort,uHurt,uFlash,uAimBlur; uniform vec2 uDir;
     varying vec2 vUv;
     float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233)))*43758.5453); }
     void main(){
@@ -34,13 +34,33 @@ const CinematicShader = {
         col.b += texture2D(tDiffuse, u - ca).b;
       }
       col /= float(N);
+      // Cinematic foreground shallow-DOF character soft-focus while aiming/shooting (keeps center sight razor sharp!)
+      if (uAimBlur > 0.01) {
+        // Mask targets left-foreground character zone (x < 0.44, y < 0.78) smoothly away from center crosshair (0.5, 0.5)
+        float centerClear = smoothstep(0.14, 0.34, length(c * vec2(1.25, 1.0)));
+        float leftZone = smoothstep(0.50, 0.24, vUv.x) * smoothstep(0.92, 0.35, vUv.y);
+        float dof = clamp(leftZone * 0.85 + centerClear * 0.22, 0.0, 1.0) * uAimBlur;
+        if (dof > 0.01) {
+          float rad = dof * 0.0048;
+          vec3 bokeh = col;
+          bokeh += texture2D(tDiffuse, uv + vec2( rad,  0.0)).rgb;
+          bokeh += texture2D(tDiffuse, uv + vec2(-rad,  0.0)).rgb;
+          bokeh += texture2D(tDiffuse, uv + vec2( 0.0,  rad * 1.4)).rgb;
+          bokeh += texture2D(tDiffuse, uv + vec2( 0.0, -rad * 1.4)).rgb;
+          bokeh += texture2D(tDiffuse, uv + vec2( rad * 0.72,  rad)).rgb;
+          bokeh += texture2D(tDiffuse, uv + vec2(-rad * 0.72,  rad)).rgb;
+          bokeh += texture2D(tDiffuse, uv + vec2( rad * 0.72, -rad)).rgb;
+          bokeh += texture2D(tDiffuse, uv + vec2(-rad * 0.72, -rad)).rgb;
+          col = mix(col, bokeh / 9.0, clamp(dof * 1.15, 0.0, 1.0));
+        }
+      }
       float lum = dot(col, vec3(0.2126,0.7152,0.0722));
-      col = mix(vec3(lum), col, 0.9);                      // slight desaturation
+      col = mix(vec3(lum), col, 0.92);
       col *= vec3(1.02, 1.0, 0.97);
-      col *= 1.0 - uVig * smoothstep(0.18, 0.85, r2 * 2.2);
+      col *= 1.0 - (uVig + uAimBlur * 0.14) * smoothstep(0.18, 0.85, r2 * 2.2);
       col += (h(vUv * 1000.0 + uTime) - 0.5) * uGrain * (0.4 + 0.6 * (1.0 - lum));
       col = mix(col, col * vec3(1.6,0.25,0.2), uHurt * smoothstep(0.1, 0.6, r2 * 2.0));
-      col += vec3(1.0,0.55,0.2) * uFlash * 0.12;
+      col += vec3(1.0,0.55,0.2) * uFlash * 0.14;
       gl_FragColor = vec4(col, 1.0);
     }`,
 };

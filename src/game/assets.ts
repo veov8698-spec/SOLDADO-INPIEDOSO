@@ -101,13 +101,25 @@ const done = new WeakSet<any>();
 export function tuneArmor(m: THREE.MeshStandardMaterial, maxAniso = 16) {
   if (done.has(m)) return; done.add(m);
   for (const t of [m.map, m.normalMap, m.metalnessMap, m.roughnessMap]) if (t) { t.anisotropy = maxAniso; t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.needsUpdate = true; }
-  m.envMapIntensity = 0.9; m.normalScale.set(1.1, 1.1);
+  // Subtle brushed-steel metallic reflection while keeping worn dark gothic iron look
+  m.envMapIntensity = 1.48;
+  m.roughness = 0.86;
+  m.metalness = 1.0;
+  m.normalScale.set(1.15, 1.15);
   m.onBeforeCompile = (sh) => {
-    sh.fragmentShader = sh.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-      { vec3 dc = diffuseColor.rgb; float warm = smoothstep(0.5, 0.85, dc.r) * smoothstep(0.22, 0.5, dc.g) * (1.0 - smoothstep(0.18, 0.5, dc.b));
-        totalEmissiveRadiance += vec3(1.0, 0.55, 0.12) * warm * 7.0; }`);
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+        // Give metallic armor plates a subtle polished steel sheen (leave crimson cloth matte)
+        float isCloth = smoothstep(0.18, 0.45, diffuseColor.r - max(diffuseColor.g, diffuseColor.b));
+        roughnessFactor = mix(clamp(roughnessFactor * 0.78, 0.22, 0.92), clamp(roughnessFactor * 1.08, 0.65, 1.0), isCloth);`)
+      .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>
+        float isClothM = smoothstep(0.18, 0.45, diffuseColor.r - max(diffuseColor.g, diffuseColor.b));
+        metalnessFactor = mix(clamp(metalnessFactor * 1.15 + 0.14, 0.0, 0.95), metalnessFactor * 0.2, isClothM);`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+        { vec3 dc = diffuseColor.rgb; float warm = smoothstep(0.5, 0.85, dc.r) * smoothstep(0.22, 0.5, dc.g) * (1.0 - smoothstep(0.18, 0.5, dc.b));
+          totalEmissiveRadiance += vec3(1.0, 0.55, 0.12) * warm * 7.0; }`);
   };
-  m.customProgramCacheKey = () => 'armor-amber';
+  m.customProgramCacheKey = () => 'armor-amber-steel';
 }
 
 export function enemyMaterial(base: THREE.MeshStandardMaterial) {
@@ -132,8 +144,8 @@ export function buildWeapon(a: Assets, name: 'Shotgun' | 'Sword' | 'Shell', lodO
     lod.addLevel(m, i === lodOffset ? 0 : dist[i]);
   }
   const s = name === 'Sword' ? SWORD_SCALE : name === 'Shotgun' ? SHOTGUN_SCALE : 1; body.scale.setScalar(s);
-  const mat = (lod.levels[0].object as THREE.Mesh).material as THREE.MeshStandardMaterial; mat.envMapIntensity = 1.0;
-  mat.normalScale.set(1.1, 1.1);
+  const mat = (lod.levels[0].object as THREE.Mesh).material as THREE.MeshStandardMaterial; mat.envMapIntensity = 1.35;
+  mat.normalScale.set(1.12, 1.12);
   g.userData.body = body; g.userData.lod = lod; g.userData.scale = s;
   return g;
 }

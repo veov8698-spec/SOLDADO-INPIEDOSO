@@ -125,7 +125,9 @@ export default function App() {
 
   const s = hud;
   const enter = () => { setStarted(true); setPaused(false); setShowCfg(false); gameRef.current?.start(); };
-  const crossGap = s.aiming ? 6 : s.sprinting ? 22 : s.running ? 14 : 10;
+  const spreadR = Math.round((27 - s.aimK * 12) + s.recoil * 18 + (s.sprinting ? 14 : s.running ? 6 : 0));
+  const sightCol = s.onTarget ? '#ff4b3a' : s.recoil > 0.25 ? '#ffb048' : 'rgba(242,232,212,0.92)';
+  const ringCirc = 2 * Math.PI * spreadR;
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-black text-stone-200 select-none" style={{ cursor: started && !paused && !showCfg && s.locked ? 'none' : 'default', fontFamily: '"Cinzel", "Trajan Pro", Georgia, serif' }}>
@@ -156,12 +158,43 @@ export default function App() {
               <div className="mt-1 text-xs text-stone-300"><span className="mr-2 text-amber-500">◆</span>Soldado Impiedoso — Modo Solo</div>
             </div>
           </div>
-          {/* reticle */}
+          {/* tactical shotgun reticle */}
           <div className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
-            {[[0, -1], [0, 1], [-1, 0], [1, 0]].map(([x, y], i) => (
-              <div key={i} className="absolute transition-all duration-100" style={{ width: x ? 9 : 2, height: y ? 9 : 2, left: x * crossGap - (x ? 4.5 : 1), top: y * crossGap - (y ? 4.5 : 1), background: s.onTarget ? '#ff4b3a' : 'rgba(235,225,205,.9)', boxShadow: '0 0 4px rgba(0,0,0,.9)' }} />
-            ))}
-            <div className="absolute h-[3px] w-[3px] rounded-full" style={{ left: -1.5, top: -1.5, background: s.onTarget ? '#ff4b3a' : '#fff' }} />
+            <svg width="136" height="136" viewBox="-68 -68 136 136" className="overflow-visible" style={{ filter: 'drop-shadow(0 0 3px rgba(0,0,0,0.95))' }}>
+              {/* 4 segmented tactical shotgun spread arcs */}
+              {[0, 90, 180, 270].map((deg) => (
+                <circle key={deg} r={spreadR} cx={0} cy={0} fill="none" stroke={sightCol} strokeWidth={s.aimK > 0.4 ? 2 : 1.6}
+                  strokeDasharray={`${ringCirc * 0.14} ${ringCirc}`}
+                  strokeDashoffset={0}
+                  transform={`rotate(${deg + 20})`}
+                  opacity={0.82}
+                />
+              ))}
+              {/* 4 outer tactical range ticks */}
+              {[[0, -1], [0, 1], [-1, 0], [1, 0]].map(([x, y], i) => (
+                <line key={i}
+                  x1={x * (spreadR + 3)} y1={y * (spreadR + 3)}
+                  x2={x * (spreadR + (s.aimK > 0.4 ? 11 : 8))} y2={y * (spreadR + (s.aimK > 0.4 ? 11 : 8))}
+                  stroke={sightCol} strokeWidth={1.8} strokeLinecap="square"
+                />
+              ))}
+              {/* Tactical ADS tightening brackets [ ] */}
+              {s.aimK > 0.08 && (
+                <g opacity={s.aimK * 0.85} stroke="#f5a742" strokeWidth={1.5} fill="none">
+                  <path d={`M ${-spreadR - 14} -9 L ${-spreadR - 19} -9 L ${-spreadR - 19} 9 L ${-spreadR - 14} 9`} />
+                  <path d={`M ${spreadR + 14} -9 L ${spreadR + 19} -9 L ${spreadR + 19} 9 L ${spreadR + 14} 9`} />
+                </g>
+              )}
+              {/* Reload progress ring */}
+              {s.reloading && (
+                <circle r={spreadR + 7} cx={0} cy={0} fill="none" stroke="#f5a742" strokeWidth={2.2}
+                  strokeDasharray={`${2 * Math.PI * (spreadR + 7) * s.reloadPct} ${2 * Math.PI * (spreadR + 7)}`}
+                  transform="rotate(-90)"
+                />
+              )}
+              {/* Precision glowing center dot */}
+              <circle cx={0} cy={0} r={s.aimK > 0.5 ? 2.4 : 2.0} fill={s.aimK > 0.4 ? '#ffb84d' : sightCol} />
+            </svg>
           </div>
           {/* hotbar */}
           <div className="pointer-events-none absolute bottom-8 left-8 flex items-end gap-2">

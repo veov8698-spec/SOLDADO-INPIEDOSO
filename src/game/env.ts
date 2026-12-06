@@ -87,16 +87,20 @@ export class Studio {
     this.fill = new THREE.DirectionalLight(0x8a7a6a, 0.05); this.fill.position.set(-5, 3, 6); scene.add(this.fill);
     this.kick = new THREE.PointLight(0xff7a2a, 1.2, 9, 2); scene.add(this.kick); // warm bounce from the amber lights
 
-    // ---- environment map: dark studio with softboxes (controlled metallic reflections) ----
-    const envScene = new THREE.Scene(); envScene.background = new THREE.Color(0x050506);
+    // ---- environment map: dark studio with crisp metallic rim softboxes (subtle steel armor reflections) ----
+    const envScene = new THREE.Scene(); envScene.background = new THREE.Color(0x07080a);
     const box = (w: number, h: number, d: number, x: number, y: number, z: number, c: number, i: number) => {
       const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshBasicMaterial({ color: new THREE.Color(c).multiplyScalar(i) })); m.position.set(x, y, z); envScene.add(m);
     };
-    box(14, 0.4, 6, 0, 9, 2, 0xffe6cc, 9); box(0.4, 6, 14, -10, 4, 0, 0x8fb0ff, 3.2); box(0.4, 3, 8, 10, 3, -4, 0xff9a55, 2.6);
-    box(10, 3, 0.4, 0, 3, -10, 0xaaaaaa, 1.2); box(30, 0.3, 30, 0, -0.2, 0, 0x151515, 1);
+    box(16, 0.4, 7, 0, 9.5, 2, 0xfff0dd, 13);        // warm overhead key strip
+    box(0.4, 7, 16, -10, 4.5, 0, 0x9ec0ff, 5.2);     // cool left steel rim softbox
+    box(0.4, 4.5, 11, 10, 3.8, -3, 0xffb170, 4.2);   // warm right bronze bounce strip
+    box(12, 3.5, 0.4, 0, 3.5, -10, 0xc8d2e0, 2.4);   // back metallic rim highlight
+    box(10, 2.5, 0.4, 0, 4.5, 10, 0xe8e0d6, 2.2);    // subtle front visor/breastplate catchlight
+    box(30, 0.3, 30, 0, -0.2, 0, 0x1a1c20, 1);
     const pm = new THREE.PMREMGenerator(renderer);
-    this.envRT = pm.fromScene(envScene, 0.04);
-    scene.environment = this.envRT.texture; scene.environmentIntensity = 0.3; pm.dispose();
+    this.envRT = pm.fromScene(envScene, 0.03);
+    scene.environment = this.envRT.texture; scene.environmentIntensity = 0.62; pm.dispose();
     envScene.traverse((o: any) => { o.geometry?.dispose?.(); o.material?.dispose?.(); });
 
     // ---- atmosphere: light shaft cones + drifting dust ----

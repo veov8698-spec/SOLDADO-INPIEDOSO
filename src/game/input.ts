@@ -59,7 +59,7 @@ export class Input {
           this.dragDist = 0;
           this.dragging = true;
         }
-      } else if (!this.locked && (e.button === 1 || e.button === 2)) {
+      } else if (!this.locked && e.button === 1) {
         this.dragging = true;
       }
     }, { signal });

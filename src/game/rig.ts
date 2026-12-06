@@ -38,7 +38,8 @@ export interface PoseIn {
   dt: number; time: number;
   vel: THREE.Vector3; accel: THREE.Vector3; speed: number; // model frame: x = left, z = forward (m/s)
   grounded: boolean; vy: number; landT: number; crouch: number; dodge: number;
-  turnRate: number; lean: number; chestYaw: number; chestPitch: number; hipsYaw: number; stance: number;
+  turnRate: number; lean: number; chestYaw: number; chestPitch: number; chestRoll?: number; hipsYaw: number; stance: number;
+  headYaw?: number; headPitch?: number; aiming?: boolean;
   left: HandSpec; right: HandSpec; swingArms: number;
   twoHandGun?: number;
   forendLocal?: THREE.Vector3;
@@ -57,8 +58,8 @@ interface LocoClip {
 const LOCO_NAMES = ['idle', 'walk', 'run', 'strafeLWalk', 'strafeRWalk', 'strafeL', 'strafeR', 'turnL', 'turnR', 'jump'] as const;
 type LocoName = (typeof LOCO_NAMES)[number];
 
-/** Closest point on segment AB to P, then push P outside capsule of radius r (with optional back-Z push bias) */
-function collideCapsule(p: THREE.Vector3, a: THREE.Vector3, b: THREE.Vector3, r: number, backDir: THREE.Vector3) {
+/** Closest point on segment AB to P, then push P outside capsule of radius r and bleed Verlet velocity in Pp */
+function collideCapsule(p: THREE.Vector3, pp: THREE.Vector3, a: THREE.Vector3, b: THREE.Vector3, r: number, backDir: THREE.Vector3) {
   const ab = T.v4.copy(b).sub(a);
   const lenSq = ab.lengthSq();
   let t = 0;
@@ -69,9 +70,13 @@ function collideCapsule(p: THREE.Vector3, a: THREE.Vector3, b: THREE.Vector3, r:
   if (dist < r) {
     if (dist > 1e-4) diff.divideScalar(dist);
     else diff.copy(backDir);
-    // Bias push toward backDir so cape glides cleanly behind legs/armor instead of wrapping forward
     if (diff.dot(backDir) < 0.25) diff.addScaledVector(backDir, 0.75).normalize();
+    const ox = p.x, oy = p.y, oz = p.z;
     p.copy(closest).addScaledVector(diff, r);
+    // Bleed 75% of collision displacement into previous position so collisions NEVER launch the cape!
+    pp.x += (p.x - ox) * 0.75;
+    pp.y += (p.y - oy) * 0.75;
+    pp.z += (p.z - oz) * 0.75;
   }
 }
 
@@ -133,35 +138,40 @@ class Cloth {
     // Character world backward direction (-Z of holder)
     cp.back.set(0, 0, -1).transformDirection(hm).normalize();
 
-    const sub = 3, h = Math.min(dt, 1 / 30) / sub; this.t += dt;
-    const flare = clamp(speed / 4.2, 0, 1);
+    const sub = 4, h = Math.min(dt, 1 / 30) / sub; this.t += dt;
+    const flare = clamp(speed / 4.4, 0, 1);
     const invChestQ = chestQ.clone().invert();
-    const rPelvis = 0.165 * k, rThigh = 0.125 * k, rShin = 0.105 * k;
+    const rPelvis = 0.16 * k, rThigh = 0.12 * k, rShin = 0.10 * k;
+    const maxStep = 0.026 * k; // prevents rapid shooting/aiming turns from flinging the cape!
 
     for (let s = 0; s < sub; s++) {
       // Row 0 pinned cleanly at shoulder clasp (just behind armor)
-      for (let c = 0; c < this.cols; c++) this.followWorld(c, 0, chestPos, chestQ, hm, this.P[c][0]);
+      for (let c = 0; c < this.cols; c++) {
+        this.followWorld(c, 0, chestPos, chestQ, hm, this.P[c][0]);
+        this.Pp[c][0].copy(this.P[c][0]);
+      }
 
       for (let c = 0; c < this.cols; c++) for (let r = 1; r < this.rows; r++) {
         const p = this.P[c][r], pp = this.Pp[c][r];
-        const vx = p.x - pp.x, vy = p.y - pp.y, vz = p.z - pp.z;
+        let vx = p.x - pp.x, vy = p.y - pp.y, vz = p.z - pp.z;
+        const vLen = Math.hypot(vx, vy, vz);
+        if (vLen > maxStep) { const sc = maxStep / vLen; vx *= sc; vy *= sc; vz *= sc; }
         pp.copy(p);
         const rf = r / (this.rows - 1);
-        const sideN = (c / (this.cols - 1) - 0.5) * 2; // -1..+1
-        const wave = (Math.sin(this.t * 2.1 + c * 0.95 + r * 0.8) * 0.6 + Math.sin(this.t * 0.75 + r * 1.4 - c * 0.7) * 0.4);
-        const windAmp = (0.75 + 2.4 * flare) * (0.35 + 0.65 * rf);
+        const sideN = (c / (this.cols - 1) - 0.5) * 2;
+        const wave = (Math.sin(this.t * 1.9 + c * 0.95 + r * 0.8) * 0.6 + Math.sin(this.t * 0.7 + r * 1.3 - c * 0.7) * 0.4);
+        const windAmp = (0.35 + 1.45 * flare) * (0.3 + 0.7 * rf);
         this.followWorld(c, r, chestPos, chestQ, hm, f);
-        // Heavy flowing fabric: low damping loss, gentle shape memory (no gluing!), natural trailing lift
-        const damping = 0.986;
-        const gy = -9.8 * (1 - 0.42 * flare * rf);
-        const sk = 2.0 + 3.6 * (1 - rf); // soft drape guide, never glues cape to armor
-        // Trail cleanly backward along character's -Z when moving/sprinting + sway on turns
-        const trail = (0.45 + 4.2 * flare * flare) * rf;
-        const turnSway = clamp(turnRate, -4, 4) * 1.4 * rf;
+        // Heavy thick armored war-cloak: strong downward gravity (-18.5), heavy damping (0.91), zero erratic flying!
+        const damping = 0.91;
+        const gy = -18.5 * (1 - 0.25 * flare * rf);
+        const sk = 2.4 + 4.2 * (1 - rf);
+        const trail = (0.32 + 2.6 * flare * flare) * rf;
+        const turnSway = clamp(turnRate, -2.2, 2.2) * 0.32 * rf;
         const rightW = T.v1.set(1, 0, 0).transformDirection(hm);
-        const ax = (f.x - p.x) * sk + cp.back.x * (trail + wave * windAmp) + rightW.x * (turnSway + wave * 0.45 * sideN * windAmp);
-        const ay = gy + (f.y - p.y) * sk * 0.25;
-        const az = (f.z - p.z) * sk + cp.back.z * (trail + wave * windAmp) + rightW.z * (turnSway + wave * 0.45 * sideN * windAmp);
+        const ax = (f.x - p.x) * sk + cp.back.x * (trail + wave * windAmp) + rightW.x * (turnSway + wave * 0.28 * sideN * windAmp);
+        const ay = gy + (f.y - p.y) * sk * 0.18;
+        const az = (f.z - p.z) * sk + cp.back.z * (trail + wave * windAmp) + rightW.z * (turnSway + wave * 0.28 * sideN * windAmp);
         p.x += vx * damping + ax * h * h;
         p.y += vy * damping + ay * h * h;
         p.z += vz * damping + az * h * h;
@@ -183,25 +193,26 @@ class Cloth {
           const diff = (l - rest) / l;
           if (l > rest * 1.06 || l < rest * 0.88) { a.addScaledVector(d, diff * 0.25); b.addScaledVector(d, -diff * 0.25); }
         }
-        // 1) Back-armor plane constraint (FIXED: strictly behind armor -Z, never inside +Z!)
-        // 2) Pelvis + Thigh + Shin capsule colliders so legs push cape smoothly backward!
+        // Back-armor plane constraint + Pelvis/Thigh/Shin capsule colliders (with Verlet impulse bleed!)
         for (let c = 0; c < this.cols; c++) for (let r = 1; r < this.rows; r++) {
-          const p = this.P[c][r];
+          const p = this.P[c][r], pp = this.Pp[c][r];
           const rf = r / (this.rows - 1);
           const pm = T.v2.copy(p).applyMatrix4(hInv).divideScalar(k);
           const loc = T.v3.copy(pm).sub(chestPos).applyQuaternion(invChestQ);
           const lim = this.restOff[c][r].z - 0.012 - 0.016 * rf;
           if (loc.z > lim) {
+            const ox = p.x, oy = p.y, oz = p.z;
             loc.z = lim;
             pm.copy(loc).applyQuaternion(chestQ).add(chestPos);
             p.copy(pm).multiplyScalar(k).applyMatrix4(hm);
+            pp.x += (p.x - ox) * 0.75; pp.y += (p.y - oy) * 0.75; pp.z += (p.z - oz) * 0.75;
           }
-          collideCapsule(p, cp.hips, cp.spine, rPelvis, cp.back);
-          collideCapsule(p, cp.tl, cp.sl, rThigh, cp.back);
-          collideCapsule(p, cp.tr, cp.sr, rThigh, cp.back);
-          collideCapsule(p, cp.sl, cp.fl, rShin, cp.back);
-          collideCapsule(p, cp.sr, cp.fr, rShin, cp.back);
-          if (p.y < 0.04) p.y = 0.04;
+          collideCapsule(p, pp, cp.hips, cp.spine, rPelvis, cp.back);
+          collideCapsule(p, pp, cp.tl, cp.sl, rThigh, cp.back);
+          collideCapsule(p, pp, cp.tr, cp.sr, rThigh, cp.back);
+          collideCapsule(p, pp, cp.sl, cp.fl, rShin, cp.back);
+          collideCapsule(p, pp, cp.sr, cp.fr, rShin, cp.back);
+          if (p.y < 0.04) { p.y = 0.04; if (pp.y < 0.04) pp.y = 0.04; }
         }
       }
     }
@@ -302,7 +313,7 @@ class LocoMixer {
     if (!p.grounded) {
       tgt.jump = 1;
     } else if (moving) {
-      const mW = sstep(0.15, 0.75, sp);
+      const mW = sstep(0.18, 0.72, sp);
       tgt.idle = 1 - mW;
       const fW = mW * fwdAmt * fwdAmt;
       const sW = mW * (1 - fwdAmt * fwdAmt);
@@ -312,25 +323,25 @@ class LocoMixer {
         tgt.walk = fW * (1 - runK);
         tgt.run = fW * runK;
       }
-      if (latAmt > 0) {
+      if (latAmt > 0.08) {
         tgt.strafeLWalk = sW * (1 - runK);
         tgt.strafeL = sW * runK;
-      } else if (latAmt < 0) {
+      } else if (latAmt < -0.08) {
         tgt.strafeRWalk = sW * (1 - runK);
         tgt.strafeR = sW * runK;
+      } else {
+        tgt.walk += sW * (1 - runK);
+        tgt.run += sW * runK;
       }
     } else {
-      // Idle or turning in place
-      const turnAmt = clamp((Math.abs(p.turnRate) - 0.35) / 1.4, 0, 0.85);
-      tgt.idle = 1 - turnAmt;
-      if (p.turnRate > 0) tgt.turnL = turnAmt;
-      else tgt.turnR = turnAmt;
+      // Rock-steady idle (never trigger Mixamo's root-spinning turnL/turnR which shook hips when aiming!)
+      tgt.idle = 1;
     }
 
-    // Smooth blend weights (heavier inertia damping = 8.5)
+    // Smooth blend weights (prevents any trembling/snapping when aiming + walking!)
     let wSum = 0;
     for (const k of LOCO_NAMES) {
-      this.weights[k] = damp(this.weights[k], tgt[k], k === 'jump' ? 12 : 8.5, dt);
+      this.weights[k] = damp(this.weights[k], tgt[k], k === 'jump' ? 12 : (p.aiming ? 6.5 : 8.0), dt);
       if (this.weights[k] < 0.002) this.weights[k] = 0;
       wSum += this.weights[k];
     }
@@ -414,7 +425,8 @@ export class Character {
   loco: LocoMixer | null = null;
   delta: Record<string, THREE.Quaternion> = {};
   phase = 0; gaitW = 0; time = 0;
-  spr = { pitch: 0, pitchV: 0, roll: 0, rollV: 0, hy: 0, hyV: 0, hp: 0, hpV: 0 };
+  spr = { pitch: 0, pitchV: 0, roll: 0, rollV: 0, hy: 0, hyV: 0, hp: 0, hpV: 0, stomp: 0, stompV: 0 };
+  private groundFix = 0;
   weaponL: THREE.Object3D | null = null; weaponR: THREE.Object3D | null = null;
   attach: Record<'L' | 'R', { q: THREE.Quaternion; p: THREE.Vector3 }> = { L: { q: new Q4(), p: new V3() }, R: { q: new Q4(), p: new V3() } };
   woff = { L: new V3(), R: new V3(), Lv: new V3(), Rv: new V3() };
@@ -627,24 +639,53 @@ export class Character {
     S.hyV += ((0 - S.hy) * 110 - S.hyV * 11) * dt + this.twitch.v * dt * 16; this.twitch.v *= 0.8; S.hy += S.hyV * dt;
 
     if (this.loco) {
-      // ---------- REAL MIXAMO LOCOMOTION PACK ----------
+      // ---------- REAL MIXAMO LOCOMOTION PACK + GROUNDED HEAVY FOOT-PLANTING ----------
       if (sp > 0.15 && p.grounded) this.phase = (this.phase + dt * clamp(0.75 + sp * 0.22, 0.75, 1.85)) % 1;
       const hipsOff = new V3();
-      this.loco.step(p, this.bones, hipsOff, this.onStep);
-      const drop = p.crouch + p.landT * 0.10 + p.dodge * 0.10;
+      const stepWrap = (foot: 'L' | 'R', pw: number) => {
+        // Heavy boot-stomp weight settle into the concrete floor on every foot plant!
+        S.stompV -= 0.42 * pw;
+        this.onStep?.(foot, pw);
+      };
+      this.loco.step(p, this.bones, hipsOff, stepWrap);
+      // Heavy foot-plant compression spring
+      S.stompV += ((-S.stomp) * 95 - S.stompV * 13) * dt;
+      S.stomp = clamp(S.stomp + S.stompV * dt, -0.026, 0.01);
+
+      const drop = p.crouch + p.landT * 0.10 + p.dodge * 0.10 - S.stomp;
       hipsOff.y -= drop;
       const hips = this.bones.Hips;
-      hips.position.copy(this.restP.Hips).add(hipsOff.applyQuaternion(this.hipsParentQ.clone().invert()).multiplyScalar(0.01));
+      const hipsInvQ = this.hipsParentQ.clone().invert();
+      hips.position.copy(this.restP.Hips).add(hipsOff.clone().applyQuaternion(hipsInvQ).multiplyScalar(0.01));
       this.holder.updateMatrixWorld(true);
 
-      // Subtle additive upper-body aim, recoil, lean, dodge & armor inertia layered cleanly on Mixamo torso!
+      // Ground-plant correction: anchor lowest stance foot firmly onto y=0 so boots NEVER float!
+      if (p.grounded) {
+        const dL = this.wpos(this.bones.FootL, T.v1).y - this.restWP.FootL.y;
+        const dR = this.wpos(this.bones.FootR, T.v2).y - this.restWP.FootR.y;
+        const minFootLift = Math.min(dL, dR);
+        const wantFix = clamp(minFootLift, -0.025, 0.085);
+        this.groundFix = damp(this.groundFix, wantFix, 18, dt);
+      } else {
+        this.groundFix = damp(this.groundFix, 0, 12, dt);
+      }
+      if (Math.abs(this.groundFix) > 1e-4) {
+        hipsOff.y -= this.groundFix;
+        hips.position.copy(this.restP.Hips).add(hipsOff.applyQuaternion(hipsInvQ).multiplyScalar(0.01));
+        this.holder.updateMatrixWorld(true);
+      }
+
+      // Heroic side-lean, bladed shoulder aim twist, head target tracking & armor inertia layered cleanly on Mixamo!
       const extraLean = p.lean + p.dodge * 0.35 + p.landT * 0.16;
-      if (Math.abs(extraLean) > 1e-4 || Math.abs(p.hipsYaw) > 1e-4) this.d('Hips', extraLean * 0.35, p.hipsYaw, S.roll * 0.35);
-      this.d('Spine', extraLean * 0.3 + p.chestPitch * 0.35 + S.pitch * 0.35, p.chestYaw * 0.4, S.roll * 0.35);
-      this.d('Chest', extraLean * 0.35 + p.chestPitch * 0.65 + S.pitch * 0.5, p.chestYaw * 0.6, S.roll * 0.45);
+      const cRoll = p.chestRoll ?? 0;
+      if (Math.abs(extraLean) > 1e-4 || Math.abs(p.hipsYaw) > 1e-4) this.d('Hips', extraLean * 0.35, p.hipsYaw, S.roll * 0.3);
+      this.d('Spine', extraLean * 0.3 + p.chestPitch * 0.38 + S.pitch * 0.32, p.chestYaw * 0.42, S.roll * 0.3 + cRoll * 0.45);
+      this.d('Chest', extraLean * 0.35 + p.chestPitch * 0.62 + S.pitch * 0.48, p.chestYaw * 0.58, S.roll * 0.4 + cRoll * 0.55);
       const tot = extraLean + p.chestPitch + S.pitch;
-      this.d('Neck', -tot * 0.35, S.hy * 0.35 - p.chestYaw * 0.15, 0);
-      this.d('Head', -tot * 0.4, S.hy * 0.5 - p.chestYaw * 0.2, 0);
+      const hYaw = (p.headYaw ?? 0) + S.hy * (p.aiming ? 0.08 : 0.45);
+      const hPitch = (p.headPitch ?? 0) - tot * 0.35;
+      this.d('Neck', hPitch * 0.4, hYaw * 0.42, -cRoll * 0.35);
+      this.d('Head', hPitch * 0.6, hYaw * 0.58, -cRoll * 0.45);
       this.applyAdditiveDeltas();
       this.holder.updateMatrixWorld(true);
     } else {
