@@ -100,7 +100,7 @@ function radialTex(inner: string, outer: string, size = 128) {
 // ---------- Effects manager ----------
 export class FX {
   group = new THREE.Group();
-  smoke = new Particles(420, false);
+  smoke = new Particles(560, false);
   glow = new Particles(300, true);
   flashLight = new THREE.PointLight(0xff9a45, 0, 26, 2);
   hitLight = new THREE.PointLight(0xffc27a, 0, 10, 2);
@@ -112,6 +112,8 @@ export class FX {
   private shockMat: THREE.ShaderMaterial;
   private shockT = 1;
   private smokeAccum = 0;
+  private visorSteamAcc = 0;
+  private chestSteamAcc = 0;
   constructor(scene: THREE.Scene, shellProto: THREE.Object3D | null) {
     this.group.add(this.smoke.mesh, this.glow.mesh);
     // 3D Volumetric muzzle blast shockwave ring
@@ -198,6 +200,47 @@ export class FX {
       const alpha = (0.14 + 0.18 * heat);
       const col = heat > 0.55 ? 0x878078 : 0x706e6a;
       this.smoke.spawn(spawnP, v, sz, 1.45 + Math.random() * 0.95, col, alpha, 0.55 + 0.35 * heat, 1.4, -0.22);
+    }
+  }
+  /** Soft warm vapor rising gently from the glowing helmet visor (breath) and heated chestplate vents */
+  armorSteam(
+    visorPos: THREE.Vector3, headFwd: THREE.Vector3,
+    chestPos: THREE.Vector3, chestFwd: THREE.Vector3,
+    charVel: THREE.Vector3, time: number, dt: number,
+  ) {
+    const windAng = Math.sin(time * 0.27) * 0.65 + 0.55;
+    const windX = Math.sin(windAng) * 0.16, windZ = Math.cos(windAng) * 0.16;
+
+    // 1) Helmet visor warm breath vapor (subtle rhythmic exhale synced with heavy breathing cycle)
+    const exhale = Math.pow(Math.max(0, -Math.cos(time * 1.75)), 1.35);
+    this.visorSteamAcc += dt * (2.6 + exhale * 9.5);
+    while (this.visorSteamAcc >= 1) {
+      this.visorSteamAcc -= 1;
+      const spawnP = visorPos.clone().add(new THREE.Vector3(this.r(0.045), this.r(0.02), this.r(0.045)));
+      const v = charVel.clone().multiplyScalar(0.24)
+        .addScaledVector(headFwd, 0.12 + exhale * 0.22)
+        .add(new THREE.Vector3(windX + this.r(0.09), 0.18 + exhale * 0.10 + Math.random() * 0.08, windZ + this.r(0.09)));
+      const sz = 0.026 + Math.random() * 0.018 + exhale * 0.012;
+      const alpha = 0.038 + exhale * 0.055;
+      this.smoke.spawn(spawnP, v, sz, 0.95 + Math.random() * 0.55, 0xe4dfd4, alpha, 0.17 + exhale * 0.08, 1.5, -0.18);
+    }
+
+    // 2) Chestplate / collar warm armor vapor (very soft rising thermal wisps)
+    this.chestSteamAcc += dt * 5.8;
+    while (this.chestSteamAcc >= 1) {
+      this.chestSteamAcc -= 1;
+      const side = new THREE.Vector3(-chestFwd.z, 0, chestFwd.x).normalize();
+      const spreadX = (Math.random() - 0.5) * 0.28;
+      const spawnP = chestPos.clone()
+        .addScaledVector(side, spreadX)
+        .addScaledVector(chestFwd, 0.04 + Math.random() * 0.04)
+        .add(new THREE.Vector3(0, (Math.random() - 0.35) * 0.14, 0));
+      const v = charVel.clone().multiplyScalar(0.20)
+        .addScaledVector(chestFwd, 0.05 + Math.random() * 0.06)
+        .add(new THREE.Vector3(windX * 1.1 + this.r(0.11), 0.24 + Math.random() * 0.14, windZ * 1.1 + this.r(0.11)));
+      const sz = 0.042 + Math.random() * 0.032;
+      const alpha = 0.030 + Math.random() * 0.026;
+      this.smoke.spawn(spawnP, v, sz, 1.15 + Math.random() * 0.70, 0xdad5cb, alpha, 0.24 + Math.random() * 0.10, 1.4, -0.16);
     }
   }
   smokeLinger(p: THREE.Vector3, d: THREE.Vector3) {

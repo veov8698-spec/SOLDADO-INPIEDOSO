@@ -143,7 +143,15 @@ class Cloth {
     const flare = clamp(speed / 4.4, 0, 1);
     const invChestQ = chestQ.clone().invert();
     const rPelvis = 0.16 * k, rThigh = 0.12 * k, rShin = 0.10 * k;
-    const maxStep = 0.026 * k; // prevents rapid shooting/aiming turns from flinging the cape!
+    const maxStep = 0.036 * k; // responsive natural wind motion while still preventing recoil explosions!
+    // Organic world-space atmospheric breeze with shifting gusts (keeps cape alive even while standing still!)
+    const windAng = Math.sin(this.t * 0.27) * 0.65 + 0.55;
+    const gust = 0.68 + 0.32 * Math.sin(this.t * 0.85) + 0.22 * Math.sin(this.t * 2.15 + 1.1);
+    const windWx = Math.sin(windAng), windWz = Math.cos(windAng);
+    const rightW = T.v1.set(1, 0, 0).transformDirection(hm);
+    // Project ambient breeze onto cape back (clamped positive so wind never pushes cape into back armor!) & side
+    const windBack = Math.max(0.28, windWx * cp.back.x + windWz * cp.back.z);
+    const windSide = windWx * rightW.x + windWz * rightW.z;
 
     for (let s = 0; s < sub; s++) {
       // Row 0 pinned cleanly at shoulder clasp (just behind armor)
@@ -160,19 +168,24 @@ class Cloth {
         pp.copy(p);
         const rf = r / (this.rows - 1);
         const sideN = (c / (this.cols - 1) - 0.5) * 2;
-        const wave = (Math.sin(this.t * 1.9 + c * 0.95 + r * 0.8) * 0.6 + Math.sin(this.t * 0.7 + r * 1.3 - c * 0.7) * 0.4);
-        const windAmp = (0.35 + 1.45 * flare) * (0.3 + 0.7 * rf);
+        // Multi-frequency traveling wind billows + subtle hem flutter down the war-cloak
+        const wave = Math.sin(this.t * 3.0 - r * 1.15 + c * 0.72) * 0.62
+          + Math.sin(this.t * 1.45 - r * 0.7 - c * 1.05) * 0.38;
+        const flutter = Math.sin(this.t * 5.2 - r * 1.85 + c * 1.4) * 0.32 * rf;
+        const windAmp = (1.65 + 3.2 * flare) * (0.22 + 0.78 * rf) * gust;
         this.followWorld(c, r, chestPos, chestQ, hm, f);
-        // Heavy thick armored war-cloak: strong downward gravity (-18.5), heavy damping (0.91), zero erratic flying!
-        const damping = 0.91;
-        const gy = -18.5 * (1 - 0.25 * flare * rf);
-        const sk = 2.4 + 4.2 * (1 - rf);
-        const trail = (0.32 + 2.6 * flare * flare) * rf;
-        const turnSway = clamp(turnRate, -2.2, 2.2) * 0.32 * rf;
-        const rightW = T.v1.set(1, 0, 0).transformDirection(hm);
-        const ax = (f.x - p.x) * sk + cp.back.x * (trail + wave * windAmp) + rightW.x * (turnSway + wave * 0.28 * sideN * windAmp);
-        const ay = gy + (f.y - p.y) * sk * 0.18;
-        const az = (f.z - p.z) * sk + cp.back.z * (trail + wave * windAmp) + rightW.z * (turnSway + wave * 0.28 * sideN * windAmp);
+        // Dramatic flowing heavy war-cloak: natural cloth momentum (0.955), living wind billows, grounded weight
+        const damping = 0.955;
+        const gy = -13.2 * (1 - 0.32 * flare * rf);
+        const sk = 0.55 + 1.65 * (1 - rf);
+        const trail = (0.55 + 4.4 * flare * flare) * rf;
+        const turnSway = clamp(turnRate, -2.8, 2.8) * 0.85 * rf;
+        const backPush = trail + (windBack * 0.85 + (wave + flutter) * 0.72) * windAmp;
+        const sidePush = turnSway + (windSide * 0.75 + wave * 0.42 * sideN + flutter * 0.45) * windAmp;
+        const liftUp = (0.35 * gust + 0.45 * flare + wave * 0.35) * rf * 1.45;
+        const ax = (f.x - p.x) * sk + cp.back.x * backPush + rightW.x * sidePush;
+        const ay = gy + liftUp + (f.y - p.y) * sk * 0.15;
+        const az = (f.z - p.z) * sk + cp.back.z * backPush + rightW.z * sidePush;
         p.x += vx * damping + ax * h * h;
         p.y += vy * damping + ay * h * h;
         p.z += vz * damping + az * h * h;
@@ -240,6 +253,7 @@ class LocoMixer {
   weights: Record<LocoName, number>;
   times: Record<LocoName, number>;
   boneNames: string[];
+  strafeCounterYaw = 0;
   private prevU = 0;
   private stepCool = 0;
   private wasGrounded = true;
@@ -297,15 +311,18 @@ class LocoMixer {
     if (!p.grounded && this.wasGrounded) this.times.jump = 0.08;
     this.wasGrounded = p.grounded;
 
-    // Determine target weights from character-local velocity (x = left, z = forward)
+    // Determine target weights:
+    // FREE-ROAM (!p.aiming): character faces direction of travel -> ALWAYS pure forward walk/run (ZERO sideways strafe/flip jitter!)
+    // AIM/STRAFE (p.aiming): omnidirectional tactical footwork with hysteresis & upper-body counter-yaw!
     const sp = p.speed;
-    const moving = p.grounded && sp > 0.18;
+    const moving = p.grounded && sp > 0.16;
     const runK = sstep(1.9, 3.2, sp);
     const sprK = sstep(3.4, 4.6, sp);
+    const strafeMode = !!p.aiming;
     const moveDirLen = Math.hypot(p.vel.x, p.vel.z);
     const fwdAmt = moveDirLen > 0.1 ? Math.abs(p.vel.z) / moveDirLen : 1;
     const latAmt = moveDirLen > 0.1 ? p.vel.x / moveDirLen : 0; // + = left, - = right
-    const backward = p.vel.z < -0.25 && Math.abs(p.vel.z) >= Math.abs(p.vel.x) * 0.7;
+    const backward = strafeMode && p.vel.z < -0.32 && Math.abs(p.vel.z) >= Math.abs(p.vel.x) * 0.9;
 
     const tgt: Record<LocoName, number> = {
       idle: 0, walk: 0, run: 0, strafeLWalk: 0, strafeRWalk: 0, strafeL: 0, strafeR: 0, turnL: 0, turnR: 0, jump: 0,
@@ -314,40 +331,50 @@ class LocoMixer {
     if (!p.grounded) {
       tgt.jump = 1;
     } else if (moving) {
-      const mW = sstep(0.18, 0.72, sp);
+      const mW = sstep(0.16, 0.68, sp);
       tgt.idle = 1 - mW;
-      const fW = mW * fwdAmt * fwdAmt;
-      const sW = mW * (1 - fwdAmt * fwdAmt);
-      if (backward) {
-        tgt.walk = fW; // play walk in reverse for heavy tactical backpedal
+      if (!strafeMode) {
+        // Pure forward locomotion: completely eliminates ±70° Mixamo strafe hip snaps & sideways sliding on turns!
+        tgt.walk = mW * (1 - runK);
+        tgt.run = mW * runK;
       } else {
-        tgt.walk = fW * (1 - runK);
-        tgt.run = fW * runK;
-      }
-      if (latAmt > 0.08) {
-        tgt.strafeLWalk = sW * (1 - runK);
-        tgt.strafeL = sW * runK;
-      } else if (latAmt < -0.08) {
-        tgt.strafeRWalk = sW * (1 - runK);
-        tgt.strafeR = sW * runK;
-      } else {
-        tgt.walk += sW * (1 - runK);
-        tgt.run += sW * runK;
+        const fW = mW * fwdAmt * fwdAmt;
+        const sW = mW * (1 - fwdAmt * fwdAmt);
+        if (backward) {
+          tgt.walk = fW;
+        } else {
+          tgt.walk = fW * (1 - runK);
+          tgt.run = fW * runK;
+        }
+        if (latAmt > 0.18) {
+          tgt.strafeLWalk = sW * (1 - runK);
+          tgt.strafeL = sW * runK;
+        } else if (latAmt < -0.18) {
+          tgt.strafeRWalk = sW * (1 - runK);
+          tgt.strafeR = sW * runK;
+        } else {
+          tgt.walk += sW * (1 - runK);
+          tgt.run += sW * runK;
+        }
       }
     } else {
-      // Rock-steady idle (never trigger Mixamo's root-spinning turnL/turnR which shook hips when aiming!)
       tgt.idle = 1;
     }
 
-    // Smooth blend weights (prevents any trembling/snapping when aiming + walking!)
+    // Smooth blend weights (rapidly clear inactive strafe clips so +70° and -70° strafe clips NEVER fight each other!)
     let wSum = 0;
     for (const k of LOCO_NAMES) {
-      this.weights[k] = damp(this.weights[k], tgt[k], k === 'jump' ? 12 : (p.aiming ? 6.5 : 8.0), dt);
+      const isStrafe = k === 'strafeLWalk' || k === 'strafeRWalk' || k === 'strafeL' || k === 'strafeR';
+      const lam = k === 'jump' ? 12 : (isStrafe && tgt[k] === 0 ? 15 : (p.aiming ? 7.0 : 8.5));
+      this.weights[k] = damp(this.weights[k], tgt[k], lam, dt);
       if (this.weights[k] < 0.002) this.weights[k] = 0;
       wSum += this.weights[k];
     }
     if (wSum < 1e-4) { this.weights.idle = 1; wSum = 1; }
     for (const k of LOCO_NAMES) this.weights[k] /= wSum;
+    // Counter-yaw for upper body while strafing in aim mode so chest/gun stay aimed straight forward
+    this.strafeCounterYaw = -(this.weights.strafeLWalk * 0.65 + this.weights.strafeL * 0.72)
+      + (this.weights.strafeRWalk * 0.65 + this.weights.strafeR * 0.72);
 
     // Advance clip clocks with HEAVY ARMORED timeScales (slightly slower to convey massive iron armor weight!)
     this.times.idle += dt * 0.85;
@@ -692,17 +719,49 @@ export class Character {
         this.holder.updateMatrixWorld(true);
       }
 
-      // Heroic side-lean, bladed shoulder aim twist, head target tracking & armor inertia layered cleanly on Mixamo!
+      // Heroic side-lean, bladed shoulder aim twist, head target tracking, strafe counter-yaw & LIVING heavy-armored IDLE!
       const extraLean = p.lean + p.dodge * 0.35 + p.landT * 0.16;
       const cRoll = p.chestRoll ?? 0;
-      if (Math.abs(extraLean) > 1e-4 || Math.abs(p.hipsYaw) > 1e-4) this.d('Hips', extraLean * 0.35, p.hipsYaw, S.roll * 0.3);
-      this.d('Spine', extraLean * 0.3 + p.chestPitch * 0.38 + S.pitch * 0.32, p.chestYaw * 0.42, S.roll * 0.3 + cRoll * 0.45);
-      this.d('Chest', extraLean * 0.35 + p.chestPitch * 0.62 + S.pitch * 0.48, p.chestYaw * 0.58, S.roll * 0.4 + cRoll * 0.55);
-      const tot = extraLean + p.chestPitch + S.pitch;
-      const hYaw = (p.headYaw ?? 0) + S.hy * (p.aiming ? 0.08 : 0.45);
-      const hPitch = (p.headPitch ?? 0) - tot * 0.35;
+      const aimStrafeCY = p.aiming ? this.loco.strafeCounterYaw : 0;
+
+      // Living heavy-armored idle (deep breathing, weight shift, vigilant head scan & active natural left arm!)
+      const idleW = clamp((1 - this.gaitW) * (p.grounded ? 1 : 0) * (1 - clamp(p.dodge * 2, 0, 1)), 0, 1);
+      const brPhase = this.time * 1.75; // ~3.6s heavy breath cycle (synced with visor breath vapor!)
+      const breath = Math.sin(brPhase) + 0.18 * Math.sin(brPhase * 2 - 0.6);
+      const shift = Math.sin(this.time * 0.52);
+      const scan = (Math.sin(this.time * 0.38) * 0.65 + Math.sin(this.time * 0.91 + 1.2) * 0.35) * (p.aiming ? 0 : 1);
+
+      const hIdleYaw = shift * 0.028 * idleW;
+      const hIdleRoll = shift * 0.018 * idleW;
+      const cIdlePitch = -breath * 0.026 * idleW;
+      const cIdleYaw = shift * 0.025 * idleW;
+
+      if (Math.abs(extraLean) > 1e-4 || Math.abs(p.hipsYaw + hIdleYaw) > 1e-4 || Math.abs(hIdleRoll) > 1e-4) {
+        this.d('Hips', extraLean * 0.35, p.hipsYaw + hIdleYaw, S.roll * 0.3 + hIdleRoll);
+      }
+      this.d('Spine', extraLean * 0.3 + (p.chestPitch + cIdlePitch) * 0.38 + S.pitch * 0.32, (p.chestYaw + cIdleYaw + aimStrafeCY) * 0.44, S.roll * 0.3 + cRoll * 0.45);
+      this.d('Chest', extraLean * 0.35 + (p.chestPitch + cIdlePitch) * 0.62 + S.pitch * 0.48, (p.chestYaw + cIdleYaw + aimStrafeCY) * 0.56, S.roll * 0.4 + cRoll * 0.55);
+      const tot = extraLean + p.chestPitch + cIdlePitch + S.pitch;
+      const hYaw = (p.headYaw ?? 0) + scan * 0.14 * idleW + S.hy * (p.aiming ? 0.06 : 0.35);
+      const hPitch = (p.headPitch ?? 0) - tot * 0.35 + breath * 0.022 * idleW;
       this.d('Neck', hPitch * 0.4, hYaw * 0.42, -cRoll * 0.35);
       this.d('Head', hPitch * 0.6, hYaw * 0.58, -cRoll * 0.45);
+
+      // Living Left Arm while idle with shotgun in right hand (breaks static mannequin pose!)
+      const armIdleW = idleW * (p.left.hold < 0.05 ? 1 : 0) * (p.aiming ? 0.4 : 1);
+      if (armIdleW > 0.005) {
+        const armSway = Math.sin(this.time * 0.88 + 0.5);
+        const gauntletFlex = Math.pow(Math.max(0, Math.sin(this.time * 0.55 - 0.8)), 2);
+        // Shoulder rises gently on heavy inhale and settles on exhale
+        this.d('ShoulderL', breath * 0.02 * armIdleW, shift * 0.02 * armIdleW, (0.022 + breath * 0.032) * armIdleW);
+        // UpperArm relaxed slightly outward (+Z = left away from hip) & natural gentle breathing swing (-X = forward)
+        this.d('UpperArmL', (-0.075 + armSway * 0.045 - breath * 0.024) * armIdleW, (0.06 + shift * 0.035) * armIdleW, (0.088 + breath * 0.026 + shift * 0.022) * armIdleW);
+        // ForeArm naturally bent forward (-X = elbow flexion) with subtle periodic gauntlet flex & breath weight
+        this.d('ForeArmL', (-0.26 - breath * 0.048 - gauntletFlex * 0.13 + armSway * 0.03) * armIdleW, (-0.11 - gauntletFlex * 0.06) * armIdleW, (-0.045 + Math.sin(this.time * 0.72) * 0.024) * armIdleW);
+        // Hand / gauntlet relaxed twist and occasional subtle fist adjustment
+        this.d('HandL', (0.06 + Math.sin(this.time * 1.15) * 0.055 + gauntletFlex * 0.09) * armIdleW, (0.05 + armSway * 0.04) * armIdleW, (-0.06 + breath * 0.035) * armIdleW);
+      }
+
       this.applyAdditiveDeltas();
       this.holder.updateMatrixWorld(true);
     } else {

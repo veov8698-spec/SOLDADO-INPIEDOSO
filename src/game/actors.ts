@@ -55,7 +55,7 @@ export class Player {
   time = 0; heldT = 0; exhausted = false; stamDelay = 0;
   gunHold = 1; gunTgt = 1;
   aiming = false; raise = 0; fireT = 9; cooldown = 0; recoil = 0; fireQueued = false; reloadT = 0; events: { t: number; fn: () => void }[] = [];
-  dodgeT = 0; dodgeDir = new V3(); iframes = 0; stagger = 0; landT = 0; lastVL = new V3(); accel = new V3(); turnRate = 0;
+  dodgeT = 0; dodgeDir = new V3(); iframes = 0; stagger = 0; landT = 0; lastVL = new V3(); accel = new V3(); turnRate = 0; lastTurnSign = 1;
   sprinting = false; running = false; moveInput = new THREE.Vector2(); stepEvents = 0; lastStepPower = 0; hurtFlash = 0;
   pose: PoseIn; left: HandSpec = makeHand(); right: HandSpec = makeHand(); gunDirC = new V3(0, 0, 1);
   muzzleLocal: THREE.Vector3; forendLocal: THREE.Vector3;
@@ -188,26 +188,24 @@ export class Player {
 
     // ----- jump -----
     if (inp.pressed('Space') && this.grounded && !busy && this.landT < 0.5 && this.stam >= 8) { this.vy = 6.9; this.grounded = false; this.stam -= 8; this.stamDelay = 0.8; sfx.jump(); }
-    // ----- target speed (heavy armored weight) -----
-    let top = 1.45; if (this.sprinting) top = 4.4; else if (this.running) top = 2.9; if (this.aiming) top = 1.25;
-    if (this.landT > 0.5) top *= 0.4; if (this.stagger > 0 || this.dead) top = 0;
-    const want = moving ? dir.clone().multiplyScalar(top) : new V3();
-    if (this.dodgeT > 0) {
-      this.dodgeT -= dt; const u = 1 - this.dodgeT / 0.58; const sp = lerp(9.5, 1.5, sstep(0, 1, u));
-      this.vel.copy(this.dodgeDir).multiplyScalar(sp);
-    } else {
-      const delta = want.clone().sub(this.vel).setY(0); const len = delta.length(); const rate = this.grounded ? (want.length() > this.vel.length() ? (this.sprinting ? 5.5 : 8) : 12) : 2.2;
-      if (len > 1e-5) this.vel.addScaledVector(delta, Math.min(1, (rate * dt) / len));
-    }
-
-    // ----- facing (ZERO-JITTER smooth exponential damping — rock steady when aiming/shooting & walking!) -----
+    // ----- facing & movement (ZERO jitter, ZERO 180° flicker, ZERO sideways sliding in free-roam!) -----
+    const fireFace = this.fireT < 0.65 || this.fireQueued;
+    const strafeLock = this.aiming || fireFace;
+    let turnBrake = 1;
     if (!this.dead && this.dodgeT <= 0) {
-      const fireFace = this.fireT < 1.05 || this.fireQueued;
       let tg = this.yaw, lam = 0;
-      if (this.aiming || fireFace) { tg = cy; lam = 10.5; }
-      else if (moving) { tg = Math.atan2(dir.x, dir.z); lam = this.sprinting ? 6.5 : this.running ? 8.0 : 9.5; }
+      if (strafeLock) {
+        tg = cy; lam = 11.0;
+      } else if (moving) {
+        tg = Math.atan2(dir.x, dir.z);
+        lam = this.sprinting ? 7.5 : this.running ? 9.5 : 11.5;
+      }
       if (lam > 0) {
-        const dy = angDiff(this.yaw, tg);
+        let dy = angDiff(this.yaw, tg);
+        // Consistent tie-breaker right around 180° (W -> S) so character NEVER oscillates left/right!
+        if (Math.abs(dy) > 2.95) dy = Math.abs(dy) * this.lastTurnSign;
+        else if (Math.abs(dy) > 0.12) this.lastTurnSign = Math.sign(dy);
+        if (!strafeLock && moving) turnBrake = lerp(1, 0.42, clamp((Math.abs(dy) - 0.55) / 2.2, 0, 1));
         const step = dy * (1 - Math.exp(-lam * dt));
         this.yaw += step;
         const instRate = clamp(step / Math.max(dt, 1e-3), -5, 5);
@@ -217,12 +215,36 @@ export class Player {
       }
     } else this.turnRate *= Math.exp(-10 * dt);
 
+    // ----- velocity steering -----
+    let top = 1.45; if (this.sprinting) top = 4.4; else if (this.running) top = 2.9; if (this.aiming) top = 1.25;
+    if (this.landT > 0.5) top *= 0.4; if (this.stagger > 0 || this.dead) top = 0;
+    if (this.dodgeT > 0) {
+      this.dodgeT -= dt; const u = 1 - this.dodgeT / 0.58; const sp = lerp(9.5, 1.5, sstep(0, 1, u));
+      this.vel.copy(this.dodgeDir).multiplyScalar(sp);
+    } else if (!strafeLock && this.grounded) {
+      // Free-roam: always steer velocity strictly along character's facing boots -> ZERO sideways skating!
+      const curSp = Math.hypot(this.vel.x, this.vel.z);
+      const wantSp = moving ? top * turnBrake : 0;
+      const rate = wantSp > curSp ? (this.sprinting ? 6.0 : 8.5) : 13.5;
+      const nextSp = curSp + clamp(wantSp - curSp, -rate * dt, rate * dt);
+      this.vel.set(Math.sin(this.yaw) * nextSp, 0, Math.cos(this.yaw) * nextSp);
+    } else {
+      const want = moving ? dir.clone().multiplyScalar(top) : new V3();
+      const delta = want.clone().sub(this.vel).setY(0); const len = delta.length(); const rate = this.grounded ? (want.length() > this.vel.length() ? 8 : 12) : 2.2;
+      if (len > 1e-5) this.vel.addScaledVector(delta, Math.min(1, (rate * dt) / len));
+    }
+
     // ----- integrate / collide -----
     this.pos.x += this.vel.x * dt; this.pos.z += this.vel.z * dt;
     if (!this.grounded) { this.vy -= 24 * dt; this.pos.y += this.vy * dt; if (this.pos.y <= 0) { this.pos.y = 0; const imp = -this.vy; this.vy = 0; this.grounded = true; this.landT = clamp(imp / 9, 0.4, 1); sfx.land(this.landT); ctx.shake(1.1 * this.landT); ctx.fx.dust(this.pos.clone(), 12, 2.2, 0.9); ctx.camKick(-0.03 * this.landT); ctx.fx.decal(this.pos.clone(), new V3(0, 1, 0), 0.8); this.stepEvents += 2; } }
     this.landT = Math.max(0, this.landT - dt * 1.9);
     collideCircle(this.pos, 0.75);
     for (const e of ctx.enemies) { if (e.dead) continue; const d = this.pos.clone().sub(e.pos).setY(0); const l = d.length(), r = 0.75 + 0.8 * e.size; if (l < r && l > 1e-4) this.pos.addScaledVector(d, (r - l) / l * 0.8); }
+
+    // Sync holder yaw immediately so gunDirC uses current frame's orientation (no 1-frame aim lag!)
+    this.ch.holder.position.copy(this.pos);
+    this.ch.holder.rotation.set(0, this.yaw, 0);
+    this.ch.holder.updateMatrix();
 
     // ----- pose build -----
     const p = this.pose; p.dt = dt; p.time = this.time; const cs = Math.cos(this.yaw), sn = Math.sin(this.yaw);
@@ -240,7 +262,7 @@ export class Player {
     this.gunDirC.lerp(dirC, 1 - Math.exp(-14 * dt));
     const aimElev = Math.asin(clamp(this.gunDirC.y, -0.7, 0.7));
 
-    p.aiming = this.aiming || ap > 0.25;
+    p.aiming = strafeLock;
     p.lean = -ap * 0.035;
     const stag = this.stagger > 0 ? Math.sin(clamp(this.stagger / 0.4, 0, 1) * Math.PI) : 0;
     // Heroic firing silhouette: bladed hips, right shoulder pushed forward, slight side lean, head locked onto aim/shot direction!
@@ -354,6 +376,19 @@ export class Player {
       ctx.fx.smokeTrail(this.prevMuzzle, curM, this.barrelDir(), dt, heat);
     }
     this.prevMuzzle.copy(curM);
+
+    // Subtle warm steam rising from glowing helmet visor grille & heated chestplate armor
+    if (!this.dead && this.ch.bones.Head && this.ch.bones.Chest) {
+      const headB = this.ch.bones.Head, chestB = this.ch.bones.Chest;
+      const headQ = headB.getWorldQuaternion(new Q4()).multiply(this.ch.restWQ.Head.clone().invert());
+      const headFwd = new V3(0, 0, 1).applyQuaternion(headQ).normalize();
+      const visorPos = headB.getWorldPosition(new V3()).addScaledVector(headFwd, 0.14).add(new V3(0, 0.09, 0));
+      const chestQ = chestB.getWorldQuaternion(new Q4()).multiply(this.ch.restWQ.Chest.clone().invert());
+      const chestFwd = new V3(0, 0, 1).applyQuaternion(chestQ).normalize();
+      const chestPos = chestB.getWorldPosition(new V3()).addScaledVector(chestFwd, 0.19).add(new V3(0, 0.08, 0));
+      ctx.fx.armorSteam(visorPos, headFwd, chestPos, chestFwd, this.vel, this.time, dt);
+    }
+
     if (this.dodgeT > 0 && Math.random() < 0.5) ctx.fx.dust(this.pos.clone(), 1, 0.6, 0.45);
   }
   fireQ = 0;
