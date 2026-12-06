@@ -57,6 +57,7 @@ export default function App() {
   const [load, setLoad] = useState({ p: 0, label: 'Inicializando' });
   const [ready, setReady] = useState(false);
   const [started, setStarted] = useState(false);
+  const [paused, setPaused] = useState(false);
   const [err, setErr] = useState('');
   const [, force] = useState(0);
   const [showCfg, setShowCfg] = useState(false);
@@ -71,6 +72,7 @@ export default function App() {
     Promise.resolve().then(() => {
       if (cancelled || !canvasRef.current) return;
       g = new Game(canvasRef.current);
+      g.input.onUnlockByUser = () => { if (!cancelled) { g?.pause(); setPaused(true); } };
       gameRef.current = g; (window as any).__game = g;
       g.init((p, label) => { if (!cancelled) setLoad({ p, label }); })
         .then(() => {
@@ -78,7 +80,7 @@ export default function App() {
           setQuality(SETTINGS.quality);
           setCfgTick((t) => t + 1);
           setReady(true);
-          if (dbg) { setStarted(true); g.active = true; }
+          if (dbg) { setStarted(true); setPaused(false); g.start(); }
         })
         .catch((e) => {
           if (cancelled || e?.name === 'AbortError') return;
@@ -100,17 +102,33 @@ export default function App() {
   };
 
   useEffect(() => {
-    const k = (e: KeyboardEvent) => { if (e.code === 'KeyP' || e.code === 'Tab') { e.preventDefault(); setShowCfg((s) => !s); } };
+    const k = (e: KeyboardEvent) => {
+      if (e.code === 'KeyP' || e.code === 'Tab') {
+        e.preventDefault();
+        setShowCfg((prev) => {
+          const next = !prev;
+          if (next) gameRef.current?.pause();
+          else if (started) { setPaused(false); gameRef.current?.start(); }
+          return next;
+        });
+      } else if (e.code === 'Escape' && started) {
+        setPaused((prev) => {
+          const next = !prev;
+          if (next) gameRef.current?.pause();
+          else { setShowCfg(false); gameRef.current?.start(); }
+          return next;
+        });
+      }
+    };
     window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k);
-  }, []);
+  }, [started]);
 
   const s = hud;
-  const paused = started && !dbg && !s.locked && !s.soft;
-  const enter = () => { setStarted(true); setShowCfg(false); gameRef.current?.start(); };
+  const enter = () => { setStarted(true); setPaused(false); setShowCfg(false); gameRef.current?.start(); };
   const crossGap = s.aiming ? 6 : s.sprinting ? 22 : s.running ? 14 : 10;
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-black text-stone-200 select-none" style={{ cursor: started && !paused ? 'none' : 'default', fontFamily: '"Cinzel", "Trajan Pro", Georgia, serif' }}>
+    <div className="relative h-screen w-screen overflow-hidden bg-black text-stone-200 select-none" style={{ cursor: started && !paused && !showCfg && s.locked ? 'none' : 'default', fontFamily: '"Cinzel", "Trajan Pro", Georgia, serif' }}>
       <canvas ref={canvasRef} className="absolute inset-0 h-full w-full" onClick={() => { if (started && paused) enter(); }} />
 
       {ready && started && !paused && !showCfg && (
@@ -186,7 +204,7 @@ export default function App() {
               <>
                 {!showCfg && (
                   <div className="mt-6 grid grid-cols-2 gap-x-8 gap-y-1.5 text-[12px] text-stone-300">
-                    {[['W A S D', 'Mover (Mixamo pesado)'], ['Mouse / Scroll', 'Câmera 360° / Zoom'], ['Shift (segurar)', 'Correr → Sprint'], ['Shift (toque)', 'Esquiva'], ['Espaço', 'Pular'], ['RMB / LMB', 'Mirar / Atirar (2 mãos)'], ['1', 'Sacar / guardar espada nas costas'], ['Q / E', 'Combo / golpe pesado'], ['R', 'Recarregar escopeta'], ['X · 2', 'Guardar / sacar armas'], ['P', 'Opções & Otimização'], ['Esc', 'Pausar / liberar mouse']].map(([k, v]) => (
+                    {[['W A S D', 'Andar livre 360° (frente/lados/ré)'], ['Mouse / Arrastar', 'Câmera 360° livre'], ['Scroll / Setas', 'Zoom / Girar câmera'], ['Shift (segurar)', 'Correr → Sprint'], ['Shift (toque)', 'Esquiva'], ['Espaço', 'Pular'], ['RMB / LMB', 'Mirar / Atirar (1 mão)'], ['1', 'Sacar / guardar espada nas costas'], ['Q / E', 'Combo / golpe pesado'], ['R', 'Recarregar escopeta'], ['X · 2', 'Guardar / sacar armas'], ['P / Esc', 'Opções / Pausar']].map(([k, v]) => (
                       <div key={k} className="flex items-center justify-between gap-2 border-b border-stone-800 py-0.5"><span className="text-amber-200/90">{k}</span><span className="text-stone-400">{v}</span></div>
                     ))}
                   </div>

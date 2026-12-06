@@ -541,9 +541,23 @@ export class Character {
     const rel = hTarget.clone().sub(sh); if (rel.length() > reach) hTarget.copy(sh).addScaledVector(rel.setLength(reach), 1);
 
     const pole = side === 'R'
-      ? new V3(-0.62, -0.72, -0.35).normalize() // natural right shooting elbow tucked out-down-back
+      ? new V3(-0.68, -0.68, -0.32).normalize() // natural right shooting elbow tucked out-down-back
       : new V3(0.7, -0.55, -0.7).normalize();
     this.ik2(up, fa, hd, hTarget, pole);
+
+    // Surgical wrist-twist distribution (Swing-Twist decomposition around ForeArm->Hand axis):
+    // Roll ForeArm 75% toward Hand's axial orientation so the wrist armor NEVER pinches or twists!
+    const faPos = this.wpos(fa, T.v1).clone();
+    const hdPos = this.wpos(hd, T.v2).clone();
+    const faAxis = hdPos.sub(faPos).normalize();
+    const curHdQ = hd.getWorldQuaternion(T.q1);
+    const dq = T.q2.copy(handQ).multiply(curHdQ.clone().invert());
+    if (dq.w < 0) dq.set(-dq.x, -dq.y, -dq.z, -dq.w);
+    const proj = dq.x * faAxis.x + dq.y * faAxis.y + dq.z * faAxis.z;
+    const twistQ = T.q3.set(faAxis.x * proj, faAxis.y * proj, faAxis.z * proj, dq.w).normalize();
+    const foreRoll = T.q4.identity().slerp(twistQ, 0.75);
+    const faWQ = fa.getWorldQuaternion(new Q4());
+    this.setWorldQuat(fa, foreRoll.clone().multiply(faWQ));
     this.setWorldQuat(hd, handQ);
 
     if (e < 0.995) {

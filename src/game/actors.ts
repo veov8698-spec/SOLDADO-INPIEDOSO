@@ -20,7 +20,8 @@ const angDiff = (a: number, b: number) => { let d = (b - a) % (Math.PI * 2); if 
 /** Tunable grip config (hand-bone local fit of weapons to the real skeleton) */
 export const GRIP = {
   sword: { along: 0.055, extra: new V3(0, 0, 0), euler: new THREE.Euler(0, 0, 0) },
-  gun: { along: 0.048, extra: new V3(0, 0.012, 0.01), euler: new THREE.Euler(0, 0, 0) },
+  // Exact palm-cavity + trigger-aligned pistol grip verified via 3D orthographic overlay (grip_overlay_side.png)
+  gun: { wristInGun: new V3(-0.012, 0.0234, -0.0062), pitchDeg: -26, euler: new THREE.Euler(0, 0, 0) },
 };
 
 function setupGrips(ch: Character, wmeta: any) {
@@ -29,16 +30,17 @@ function setupGrips(ch: Character, wmeta: any) {
   const w0s = new Q4();
   ch.setupAttach('L', w0s, GRIP.sword.along, GRIP.sword.extra, new Q4().setFromEuler(GRIP.sword.euler));
 
-  // Shotgun canonical frame: +Z = barrel forward, +Y = top sights up, (0,0,0) = pistol grip / trigger!
-  // Compute exact rest-hand -> trigger-holding rotation so right palm grips handle & index finger sits along +Z trigger
-  const dR = ch.restWP.HandR.clone().sub(ch.restWP.ForeArmR).normalize();
-  const wantR = new V3(0.05, 0.24, 0.97).normalize(); // fingers point forward along trigger/barrel
-  const rPose = new Q4().setFromUnitVectors(dR, wantR);
-  // Subtle ergonomic roll so wrist/knuckles face outward-right (-X) naturally
-  rPose.premultiply(new Q4().setFromAxisAngle(wantR, -0.25));
-  const w0g = rPose.clone().invert();
-  const extra = GRIP.gun.extra.clone().applyQuaternion(w0g);
-  ch.setupAttach('R', w0g, GRIP.gun.along, extra, new Q4().setFromEuler(GRIP.gun.euler));
+  // Shotgun canonical frame: +Z = barrel forward, +Y = sights up, +X = gun left, (0,0,0) = pistol grip
+  // Exact zero-twist orthonormal Hand.R basis: [axisR (palm=+X), axisU (thumb=+Y), axisF (fingers=+Z)]
+  const axisF = ch.restWP.HandR.clone().sub(ch.restWP.ForeArmR).normalize();
+  const axisR = new V3().crossVectors(new V3(0, 1, 0), axisF).normalize();
+  const axisU = new V3().crossVectors(axisF, axisR).normalize();
+  const mHand = new THREE.Matrix4().makeBasis(axisR, axisU, axisF);
+  const w0g = new Q4().setFromRotationMatrix(mHand)
+    .multiply(new Q4().setFromAxisAngle(new V3(1, 0, 0), GRIP.gun.pitchDeg * Math.PI / 180));
+  // Place gun origin at (-wristInGun) in gun frame -> exact palm & trigger-finger fit!
+  const holdWorldOff = GRIP.gun.wristInGun.clone().negate().applyQuaternion(w0g);
+  ch.setupAttach('R', w0g, 0, holdWorldOff, new Q4().setFromEuler(GRIP.gun.euler));
 }
 
 // Sword mounted cleanly diagonally across the upper back (outside backplate, clear of cape!)
@@ -186,8 +188,8 @@ export class Player {
       const can = this.swordHold > 0.8 && this.dodgeT <= 0 && this.stagger <= 0 && this.landT < 0.6 && (!this.atk || this.atkT >= this.atk.cancel);
       if (can) this.startAttack(this.buffer.kind, f, s, dir, ctx);
     }
-    // ----- shotgun requests -----
-    if (inp.mouseHit[0] && !this.dead && ctx.input.locked !== undefined) { this.fireQueued = true; if (this.gunHold < 0.8) this.gunTgt = 1; this.fireQ = this.time; }
+    // ----- shotgun requests (only fire on clean click, never when dragging 360 camera!) -----
+    if (inp.shootClick && !this.dead) { this.fireQueued = true; if (this.gunHold < 0.8) this.gunTgt = 1; this.fireQ = this.time; }
     if (this.fireQueued && this.time - (this.fireQ || 0) > 1.7) this.fireQueued = false;
     if (inp.pressed('KeyR') && this.reloadT <= 0 && this.ammo < 8 && this.reserve > 0 && !this.dead) { this.reloadT = 2.3; sfx.reload(); }
     if (this.reloadT > 0) { this.reloadT -= dt; if (this.reloadT <= 0) { const n = Math.min(8 - this.ammo, this.reserve); this.ammo += n; this.reserve -= n; } }
@@ -235,10 +237,11 @@ export class Player {
     }
     this.stanceV += ((this.atk || this.debugAttack ? (this.atk?.stance ?? 1) : 0) - this.stanceV) * (1 - Math.exp(-8 * dt));
 
-    // ----- facing -----
+    // ----- facing (free 360° camera when idle; crisp turning toward movement direction on WASD; face cam when aiming) -----
     if (!this.atk && !this.dead && this.dodgeT <= 0) {
-      const fireFace = this.fireT < 0.9 || this.fireQueued; let tg = this.yaw, rate = 0;
-      if (this.aiming || fireFace) { tg = cy; rate = 11; } else if (moving) { tg = Math.atan2(dir.x, dir.z); rate = this.sprinting ? 3.0 : this.running ? 4.0 : 5.0; }
+      const fireFace = this.fireT < 0.85 || this.fireQueued; let tg = this.yaw, rate = 0;
+      if (this.aiming || fireFace) { tg = cy; rate = 11; }
+      else if (moving) { tg = Math.atan2(dir.x, dir.z); rate = this.sprinting ? 5.5 : this.running ? 7.0 : 8.5; }
       const dy = angDiff(this.yaw, tg); const step = clamp(dy, -rate * dt, rate * dt); this.yaw += step; this.turnRate = this.turnRate * 0.8 + (step / dt) * 0.2;
     } else this.turnRate *= 0.85;
 
@@ -262,26 +265,27 @@ export class Player {
     const deadK = this.dead ? 1 : 0; p.crouch += deadK * 0.25;
     // sword hand
     this.left.off.copy(this.cur.o); this.left.q.copy(this.cur.q); this.left.hold = this.swordHold;
-    // ----- shotgun hand: two-handed carry -> aim blend, recoil, reload (barrel pointing straight forward!) -----
+    // ----- shotgun hand: ONE-HANDED right-hand grip (left arm stays down naturally at side!) -----
     const rg = this.ch; const gp = this.gunWorldPos;
     const toAim = ctx.aimPoint.clone().sub(gp).normalize();
     const dirM = toAim.applyQuaternion(rg.holder.quaternion.clone().invert()); const dirC = dirM.applyQuaternion(rg.chestQ.clone().invert());
     this.gunDirC.lerp(dirC, 1 - Math.exp(-18 * dt));
-    // Two-handed tactical low-ready carry across chest (right hand on pistol grip, left hand on ribbed forend!)
+    // Natural one-handed low-ready carry at right hip/side — barrel pointing straight forward (+Z), zero arm strain!
     const carryO = new V3(
-      -0.015 + (this.sprinting ? 0.025 : 0),
-      -0.175 + (this.sprinting ? -0.025 : 0),
-      0.195 + (this.sprinting ? -0.02 : 0),
+      -0.055 + (this.sprinting ? 0.015 : 0),
+      -0.235 + (this.sprinting ? -0.02 : 0),
+      0.165 + (this.sprinting ? 0.02 : 0),
     );
-    const aimO = new V3(0.01, -0.035, 0.235);
+    const aimO = new V3(-0.02, -0.065, 0.235);
     const o = carryO.lerp(aimO, this.raise);
-    const carryQ = aimQ(this.sprinting ? 26 : 16, this.sprinting ? -14 : -9, 0);
+    const carryQ = aimQ(this.sprinting ? 4 : -2, this.sprinting ? -18 : -11, 0);
     const rq = carryQ.slerp(dirQ(this.gunDirC, 0), this.raise);
-    o.z -= this.recoil * 0.065; o.y += this.recoil * 0.014;
+    o.z -= this.recoil * 0.06; o.y += this.recoil * 0.014;
     rq.premultiply(new Q4().setFromAxisAngle(new V3(1, 0, 0), -this.recoil * 0.20)); // muzzle climb
-    if (this.reloadT > 0) { const u = 1 - this.reloadT / 2.3; o.set(-0.04, -0.15 + Math.sin(u * 26) * 0.008, 0.14); rq.copy(aimQ(22, 24 + Math.sin(u * 20) * 4, 0)); }
+    if (this.reloadT > 0) { const u = 1 - this.reloadT / 2.3; o.set(-0.04, -0.18 + Math.sin(u * 26) * 0.008, 0.16); rq.copy(aimQ(14, 18 + Math.sin(u * 20) * 4, 0)); }
     this.right.off.copy(o); this.right.q.copy(rq); this.right.hold = this.gunHold;
-    p.twoHandGun = sstep(0.65, 1, this.gunHold) * (1 - sstep(0, 0.25, this.swordHold)) * (this.reloadT > 0 ? 0.4 : 1);
+    // One-handed only: left arm stays completely free and relaxed down at his side (Mixamo locomotion!)
+    p.twoHandGun = 0;
     p.forendLocal = this.forendLocal;
     this.ch.holder.position.copy(this.pos); this.ch.holder.rotation.y = this.yaw;
     if (this.dead) { /* collapse */ const u = clamp(this.deadT / 1.2, 0, 1); this.ch.holder.rotateX(-u * 1.35); this.ch.holder.position.y += u * 0.5; }

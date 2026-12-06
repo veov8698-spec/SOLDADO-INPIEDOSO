@@ -185,6 +185,7 @@ export class Game {
   }
 
   start() { this.active = true; sfx.resume(); this.input.lock(); }
+  pause() { this.active = false; this.input.unlock(); }
 
   dispose() {
     if (this.disposed) return;
@@ -255,13 +256,13 @@ export class Game {
     // settings
     const spec = QUALITY_PRESETS[SETTINGS.quality];
     sfx.setVolume(SETTINGS.volume); this.post.gtao.enabled = SETTINGS.ao; this.post.bloom.enabled = SETTINGS.bloom; this.studio.key.castShadow = SETTINGS.shadows;
-    // look (free unbounded 360° horizontal orbit + vertical pitch + scroll zoom)
-    const sens = 0.0022 * SETTINGS.sensitivity * (P.aiming ? 0.62 : 1);
+    // look (free unbounded 360° horizontal orbit + vertical pitch + edge-turn + scroll zoom)
+    const sens = 0.0024 * SETTINGS.sensitivity * (P.aiming ? 0.62 : 1);
     const ak = (inp.down('ArrowRight') ? 1 : 0) - (inp.down('ArrowLeft') ? 1 : 0), akp = (inp.down('ArrowDown') ? 1 : 0) - (inp.down('ArrowUp') ? 1 : 0);
-    if (!this.dbgCam) {
-      this.camYaw -= inp.dx * sens + ak * dt * 1.9 * SETTINGS.sensitivity;
+    if (!this.dbgCam && this.active) {
+      this.camYaw -= inp.dx * sens + (ak + inp.edgeTurn * 1.05) * dt * 2.1 * SETTINGS.sensitivity;
       this.camPitch = clamp(this.camPitch + (inp.dy * sens * (SETTINGS.invertY ? -1 : 1)) + akp * dt * 1.25, -0.82, 1.25);
-      if (inp.wheel) this.camDist = clamp(this.camDist + inp.wheel * 0.35, 1.75, 6.2);
+      if (inp.wheel) this.camDist = clamp(this.camDist + inp.wheel * 0.35, 1.55, 6.2);
     }
     this.ctx.camYaw = this.dbgCam ? this.dbgCam.yaw : this.camYaw; this.ctx.time = this.time;
     // simulation
