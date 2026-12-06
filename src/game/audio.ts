@@ -68,6 +68,10 @@ export class Sfx {
   private stepIdx = 0;
   private creakCool = 3.5;
   private turnCool = 0.4;
+  private envCool = 7.0;
+  private ambGain: GainNode | null = null;
+  private bassBoost: BiquadFilterNode | null = null;
+  private satCurve!: Float32Array<ArrayBuffer>;
 
   init() {
     if (this.ready) return;
@@ -77,23 +81,29 @@ export class Sfx {
     const c = this.ctx;
     this.master = c.createGain();
     this.master.gain.value = this.vol;
+    // Warm sub-bass shelf so heavy boots, steel armor & 12-gauge shotgun have real floor-shaking weight
+    this.bassBoost = c.createBiquadFilter();
+    this.bassBoost.type = 'lowshelf'; this.bassBoost.frequency.value = 115; this.bassBoost.gain.value = 6.0;
     const comp = c.createDynamicsCompressor();
-    comp.threshold.value = -12; comp.ratio.value = 4.5;
-    this.master.connect(comp); comp.connect(c.destination);
+    comp.threshold.value = -11; comp.ratio.value = 4.2; comp.attack.value = 0.004; comp.release.value = 0.16;
+    this.master.connect(this.bassBoost); this.bassBoost.connect(comp); comp.connect(c.destination);
     this.dry = c.createGain(); this.dry.connect(this.master);
-    this.wet = c.createGain(); this.wet.gain.value = 0.36;
+    this.wet = c.createGain(); this.wet.gain.value = 0.42;
     const conv = c.createConvolver();
-    const len = c.sampleRate * 2.2;
+    const len = c.sampleRate * 2.6;
     const ir = c.createBuffer(2, len, c.sampleRate);
     for (let ch = 0; ch < 2; ch++) {
       const d = ir.getChannelData(ch);
-      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.7);
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.5);
     }
     conv.buffer = ir;
     this.wet.connect(conv); conv.connect(this.master);
     this.noiseBuf = c.createBuffer(1, c.sampleRate * 2, c.sampleRate);
     const nd = this.noiseBuf.getChannelData(0);
     for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
+    // Soft-clipping analog saturation curve for realistic 12-gauge shotgun punch
+    this.satCurve = new Float32Array(new ArrayBuffer(512 * 4));
+    for (let i = 0; i < 512; i++) { const x = (i * 2) / 511 - 1; this.satCurve[i] = Math.tanh(x * 3.2); }
     this.ready = true;
     this.ambient();
     this.loadRealSounds();
@@ -201,13 +211,31 @@ export class Sfx {
   }
   private ambient() {
     const c = this.ctx;
-    for (const f of [47, 49.5, 94]) {
-      const o = c.createOscillator(); o.frequency.value = f; const g = c.createGain(); g.gain.value = 0.014;
-      o.connect(g); g.connect(this.master); o.start();
+    this.ambGain = c.createGain();
+    this.ambGain.gain.value = 1.0;
+    this.ambGain.connect(this.master);
+    // Deep industrial chamber sub-hum
+    for (const [f, gn] of [[38, 0.022], [41.5, 0.018], [76, 0.012]] as const) {
+      const o = c.createOscillator(); o.frequency.value = f;
+      const g = c.createGain(); g.gain.value = gn;
+      o.connect(g); g.connect(this.ambGain); o.start();
     }
+    // Dynamic breathing hall air draft (LFO-swept lowpass noise)
     const s = c.createBufferSource(); s.buffer = this.noiseBuf; s.loop = true;
-    const f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 165;
-    const g = c.createGain(); g.gain.value = 0.04; s.connect(f); f.connect(g); g.connect(this.master); s.start();
+    const f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 145; f.Q.value = 1.4;
+    const lfo = c.createOscillator(); lfo.frequency.value = 0.09;
+    const lfoG = c.createGain(); lfoG.gain.value = 55;
+    lfo.connect(lfoG); lfoG.connect(f.frequency); lfo.start();
+    const g = c.createGain(); g.gain.value = 0.055;
+    s.connect(f); f.connect(g); g.connect(this.ambGain); s.start();
+    // Subtle metallic ventilation resonance (slowly pulsing bandpass)
+    const s2 = c.createBufferSource(); s2.buffer = this.noiseBuf; s2.loop = true;
+    const f2 = c.createBiquadFilter(); f2.type = 'bandpass'; f2.frequency.value = 280; f2.Q.value = 3.5;
+    const lfo2 = c.createOscillator(); lfo2.frequency.value = 0.055;
+    const lfoG2 = c.createGain(); lfoG2.gain.value = 90;
+    lfo2.connect(lfoG2); lfoG2.connect(f2.frequency); lfo2.start();
+    const g2 = c.createGain(); g2.gain.value = 0.018;
+    s2.connect(f2); f2.connect(g2); g2.connect(this.ambGain); s2.start();
   }
 
   /** Continuous velocity-driven armor foley beds + subtle heavy iron creaks while turning/idling */
@@ -249,24 +277,33 @@ export class Sfx {
     if (grounded && speed < 0.25 && this.creakCool <= 0) {
       this.creakCool = 5.5 + Math.random() * 5.5;
       const pick = Math.random() < 0.55 ? 'rustyCreak' : Math.random() < 0.75 ? 'thickGroan' : 'shiftPlates';
-      this.playSlice(pick, 0.9, 0.14, 0.85 + Math.random() * 0.16, 0.42);
+      this.playSlice(pick, 0.9, 0.14, 0.78 + Math.random() * 0.16, 0.45);
+    }
+    // Dynamic distant industrial hall metal echo (gives living depth to the arena)
+    this.envCool -= dt;
+    if (this.envCool <= 0) {
+      this.envCool = 8.5 + Math.random() * 9.0;
+      const pick = Math.random() < 0.5 ? 'thickGroan' : 'rustyCreak';
+      this.playSlice(pick, 1.35, 0.085, 0.62 + Math.random() * 0.14, 0.92);
     }
   }
 
   footstep(power = 1, run = 0) {
-    const r = 0.84 + Math.random() * 0.18; // slightly deeper/heavier pitch for thick plate armor
-    const p = clamp(power, 0.45, 1.4);
-    // Layer 1: Heavy boot stomp on concrete
-    const playedBoot = this.playSlice('stepBoots', 0.52, 0.72 * p, r * (0.94 + run * 0.08), 0.38);
-    // Layer 2: Rotating real armored metallic footstep recordings
-    const armorKeys = run > 0.5 ? ['march', 'walkHeavy', 'walkNormal'] : ['walkHeavy', 'walkNormal', 'march'];
+    // Deep heavy steel boots planting into concrete floor
+    const r = 0.73 + Math.random() * 0.14;
+    const p = clamp(power, 0.5, 1.45);
+    // Layer 1: Deep pitched heavy boot stomp
+    const playedBoot = this.playSlice('stepBoots', 0.58, 0.82 * p, r * (0.94 + run * 0.08), 0.44);
+    // Layer 2: Heavy deep steel plate impact
+    const armorKeys = run > 0.5 ? ['march', 'walkHeavy', 'walkNormal'] : ['walkHeavy', 'march', 'walkNormal'];
     const key = armorKeys[this.stepIdx++ % armorKeys.length];
-    const playedArmor = this.playSlice(key, 0.48, (0.52 + run * 0.18) * p, r * (0.92 + run * 0.1), 0.32, 0.015);
-    // Layer 3: Subtle sub-bass weight thud so every footstep feels massive
-    this.tone(72 * r, 30, 0.22, (playedBoot ? 0.38 : 0.72) * p, 'sine', 0, 0.35);
+    const playedArmor = this.playSlice(key, 0.52, (0.58 + run * 0.2) * p, r * (0.9 + run * 0.08), 0.36, 0.014);
+    // Layer 3: Concrete floor-shaking sub-bass thump + dark steel resonance
+    this.tone(56 * r, 21, 0.28, (playedBoot ? 0.65 : 0.9) * p, 'sine', 0, 0.42);
+    this.nz(0.18, 'lowpass', 240 * r, 75, 0.9, 0.42 * p, 0, 0.38);
+    this.tone(185 * r, 118 * r, 0.16, 0.16 * p, 'triangle', 0.01, 0.32);
     if (!playedBoot && !playedArmor) {
-      this.tone(130 * r, 60, 0.1, 0.25 * p, 'triangle');
-      this.nz(0.14, 'bandpass', 1600 * r, 520, 3.5, 0.28 * p, 0, 0.35);
+      this.nz(0.14, 'bandpass', 1200 * r, 380, 3.2, 0.28 * p, 0, 0.35);
     }
   }
 
@@ -310,30 +347,64 @@ export class Sfx {
   }
   fleshHit(power = 1) { this.tone(110, 38, 0.3, 0.8 * power, 'sine'); this.nz(0.2, 'lowpass', 1800, 200, 1, 0.5 * power); this.swordHit(0.35 * power); }
   shotgun() {
-    this.nz(0.5, 'lowpass', 7000, 260, 0.7, 1.0, 0, 0.7);
-    this.nz(0.07, 'highpass', 2200, 1500, 0.7, 0.9, 0, 0.5);
-    this.tone(150, 32, 0.6, 1.0, 'sine', 0, 0.5);
-    this.tone(60, 28, 0.9, 0.7, 'sine', 0.01, 0.4);
-    this.nz(1.9, 'lowpass', 1100, 120, 0.6, 0.32, 0.05, 1.0, 0.05);
+    if (!this.ready) return;
+    const c = this.ctx, t = c.currentTime;
+    // Duck ambient briefly under the massive 12-gauge blast
+    if (this.ambGain) {
+      this.ambGain.gain.cancelScheduledValues(t);
+      this.ambGain.gain.setValueAtTime(0.28, t);
+      this.ambGain.gain.linearRampToValueAtTime(1.0, t + 1.6);
+    }
+    // Layer 1: Analog-saturated heavy 12-gauge sub-bass cannon punch
+    const shaper = c.createWaveShaper(); shaper.curve = this.satCurve;
+    const satG = c.createGain(); satG.gain.value = 0.85;
+    shaper.connect(satG); this.out(satG, 0.55);
+    for (const [f0, f1, dur, amp] of [[118, 24, 0.52, 1.0], [64, 19, 0.85, 0.95]] as const) {
+      const o = c.createOscillator(); o.type = 'sine';
+      o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+      const g = c.createGain(); g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(amp, t + 0.005);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g); g.connect(shaper); o.start(t); o.stop(t + dur + 0.05);
+    }
+    // Layer 2: Supersonic transient crack + deep gunpowder body roar
+    this.nz(0.055, 'highpass', 1900, 1200, 0.7, 0.95, 0, 0.45, 0.001);
+    this.nz(0.48, 'lowpass', 3400, 145, 0.85, 1.0, 0, 0.75, 0.002);
+    // Layer 3: Heavy steel receiver kick clank
+    this.playSlice('jumpClank', 0.28, 0.34, 0.78, 0.35, 0.012);
+    // Layer 4: Rolling deep concrete hall echo tail
+    this.nz(2.3, 'lowpass', 680, 75, 0.7, 0.44, 0.05, 1.0, 0.04);
     this.pump(0.55);
   }
   pump(delay = 0.5) {
-    this.nz(0.09, 'bandpass', 1800, 900, 4, 0.35, delay, 0.3);
-    this.tone(2400, 1800, 0.04, 0.12, 'square', delay + 0.01);
-    this.nz(0.1, 'bandpass', 1200, 600, 5, 0.4, delay + 0.2, 0.3);
-    this.tone(180, 90, 0.08, 0.3, 'triangle', delay + 0.2);
+    this.nz(0.09, 'bandpass', 1400, 620, 4, 0.36, delay, 0.3);
+    this.tone(1800, 1100, 0.04, 0.14, 'square', delay + 0.01);
+    this.nz(0.11, 'bandpass', 950, 450, 5, 0.42, delay + 0.2, 0.3);
+    this.tone(150, 72, 0.09, 0.34, 'triangle', delay + 0.2);
   }
   shell() { this.tone(3300, 3200, 0.18, 0.13, 'sine', 0, 0.5); this.tone(2400, 2300, 0.2, 0.09, 'sine', 0.07, 0.5); this.tone(3100, 3000, 0.15, 0.05, 'sine', 0.15, 0.5); }
   equip() {
-    this.playSlice('shiftPlates', 0.42, 0.28, 1.05, 0.3);
+    this.playSlice('shiftPlates', 0.42, 0.28, 0.95, 0.3);
     this.nz(0.3, 'bandpass', 900, 3200, 3, 0.3, 0, 0.4, 0.1);
     this.tone(1900, 1400, 0.04, 0.18, 'square', 0.28);
     this.nz(0.08, 'bandpass', 1500, 800, 5, 0.3, 0.3);
   }
+  /** Synced to the 2.4s cinematic one-handed toss-catch-dump-rack reload choreography */
   reload() {
-    this.playSlice('shiftPlates', 0.55, 0.24, 0.95, 0.28, 0.1);
-    for (let i = 0; i < 4; i++) { this.nz(0.07, 'bandpass', 2200, 1500, 5, 0.3, 0.3 + i * 0.28, 0.3); this.tone(1700, 1300, 0.05, 0.15, 'square', 0.3 + i * 0.28); }
-    this.pump(1.5);
+    // 0.45s: smooth upward toss whoosh
+    this.nz(0.24, 'bandpass', 420, 1100, 1.2, 0.24, 0.42, 0.35, 0.06);
+    // 0.72s: heavy hand catch on receiver body
+    this.playSlice('jumpClank', 0.32, 0.42, 0.88, 0.32, 0.72);
+    this.tone(135, 62, 0.12, 0.32, 'triangle', 0.74, 0.25);
+    // 1.02s: sharp downward pump pull & breech open (shells dumping!)
+    this.nz(0.14, 'bandpass', 1200, 520, 4.2, 0.48, 0.98, 0.35);
+    this.playSlice('shiftPlates', 0.45, 0.36, 0.85, 0.3, 1.02);
+    // 1.56s: crisp upward chamber rack CHCK-CHCK
+    this.pump(1.48);
+    // 2.02s: micro-toss catch back on pistol grip
+    this.nz(0.18, 'bandpass', 520, 1300, 1.4, 0.2, 1.88, 0.3, 0.05);
+    this.playSlice('jumpClank', 0.26, 0.34, 1.02, 0.28, 2.04);
+    this.tone(180, 95, 0.09, 0.26, 'triangle', 2.05, 0.25);
   }
   hurt() { this.tone(90, 35, 0.4, 0.9, 'sawtooth', 0, 0.4); this.nz(0.3, 'lowpass', 900, 150, 1, 0.5); this.rattle(2); }
   growl() { this.tone(75, 52, 0.7, 0.35, 'sawtooth', 0, 0.6); this.nz(0.6, 'lowpass', 400, 150, 2, 0.2); }

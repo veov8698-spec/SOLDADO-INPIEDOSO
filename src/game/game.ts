@@ -42,7 +42,8 @@ export class Game {
   renderer: THREE.WebGLRenderer; scene = new THREE.Scene(); camera: THREE.PerspectiveCamera;
   studio!: Studio; fx!: FX; post!: Post; input: Input; player!: Player; enemies: Enemy[] = []; assets!: Assets; ctx!: Ctx;
   camYaw = 0; camPitch = 0.12; camDist = 3.6; pivot = new V3(0, 1.9, -9); camPos = new V3(); aimK = 0; sprintK = 0; dodgeK = 0; fovCur = 62; shotFov = 0;
-  hitStopT = 0; shakeAmt = 0; kickV = 0; kick = 0; bump = 0; bumpV = 0; lastSteps = 0; lastYaw = 0; lastPitch = 0; landK = 0;
+  hitStopT = 0; shakeAmt = 0; walkShake = 0; kickV = 0; kick = 0; bump = 0; bumpV = 0; lastSteps = 0; lastYaw = 0; lastPitch = 0; hasLastCam = false; landK = 0;
+  blast = 0; blastT = 0; blastWorld = new V3();
   active = false; last = 0; time = 0; running = false; fpsAcc = 0; fpsN = 0;
   dbgCam: null | { yaw: number; pitch: number; dist: number; offX: number; h: number; target?: THREE.Vector3 } = null; lodForce = -1;
   aimPoint = new V3(0, 1.5, 30);
@@ -113,6 +114,7 @@ export class Game {
       hitStop: (t) => { this.hitStopT = Math.max(this.hitStopT, t); },
       shake: (a) => { this.shakeAmt = Math.min(2.8, this.shakeAmt + a * 0.65); },
       camKick: (p) => { this.kickV += p * 11; this.shotFov = Math.min(4.8, this.shotFov + Math.max(0, p) * 44); },
+      blastFx: (m) => { this.blast = 1.0; this.blastT = 0; this.blastWorld.copy(m); },
       msg: (s) => { hud.msg = s; hud.msgT = 2.4; },
     };
 
@@ -277,7 +279,7 @@ export class Game {
     // hud
     hud.hp = P.hp; hud.stam = P.stam; hud.ammo = P.ammo; hud.reserve = P.reserve; hud.aiming = P.aiming; hud.sprinting = P.sprinting; hud.running = P.running;
     hud.yaw = this.camYaw; hud.locked = inp.locked; hud.soft = inp.softLook; hud.dead = P.dead; hud.hurt = P.hurtFlash; hud.kills = (P as any).kills || 0;
-    hud.swordOut = P.swordTgt > 0; hud.gunOut = P.gunTgt > 0; hud.attack = P.atk ? P.atk.name : ''; hud.reloading = P.reloadT > 0; hud.reloadPct = P.reloadT > 0 ? clamp(1 - P.reloadT / 2.3, 0, 1) : 0; hud.recoil = P.recoil; hud.aimK = this.aimK; hud.lod = P.ch.lodIndex;
+    hud.swordOut = false; hud.gunOut = P.gunTgt > 0; hud.attack = ''; hud.reloading = P.reloadT > 0; hud.reloadPct = P.reloadT > 0 ? clamp(1 - P.reloadT / 2.4, 0, 1) : 0; hud.recoil = P.recoil; hud.aimK = this.aimK; hud.lod = P.ch.lodIndex;
     hud.enemies = this.enemies.map((e) => ({ x: e.pos.x - P.pos.x, z: e.pos.z - P.pos.z, alive: !e.dead }));
     hud.msgT -= dt; if (hud.msgT <= 0) hud.msg = '';
     if (this.fpsN === 0) { hud.tris = this.renderer.info.render.triangles; hud.drawCalls = this.renderer.info.render.calls; }
@@ -293,11 +295,18 @@ export class Game {
     this.dodgeK = damp(this.dodgeK, P.dodgeT > 0 ? 1 : 0, 10, dt);
     this.landK = Math.max(this.landK - dt * 2.2, P.landT);
     this.shotFov = damp(this.shotFov, 0, 14, dt);
-    // step bumps -> camera spring
-    if (P.stepEvents !== this.lastSteps) { this.bumpV -= 0.62 * P.lastStepPower * (P.sprinting ? 1.4 : 1) * Math.min(3, P.stepEvents - this.lastSteps); this.lastSteps = P.stepEvents; }
+    // Heavy armored footstep impact -> subtle ground-weight bump & micro screen shake on every step
+    if (P.stepEvents !== this.lastSteps) {
+      const steps = Math.min(3, P.stepEvents - this.lastSteps);
+      const pw = Math.max(0.45, P.lastStepPower);
+      this.bumpV -= 0.92 * pw * (P.sprinting ? 1.35 : 1) * steps;
+      this.walkShake = Math.min(0.45, this.walkShake + 0.24 * pw);
+      this.lastSteps = P.stepEvents;
+    }
     this.bumpV += (-this.bump * 110 - this.bumpV * 12) * dt; this.bump += this.bumpV * dt;
     this.kickV += (-this.kick * 85 - this.kickV * 10) * dt; this.kick += this.kickV * dt;
     this.shakeAmt *= Math.exp(-6.0 * dt);
+    this.walkShake *= Math.exp(-9.0 * dt);
 
     const yaw = d ? d.yaw : this.camYaw;
     const basePitch = d ? d.pitch : this.camPitch;
@@ -325,11 +334,11 @@ export class Game {
     const camPos = this.pivot.clone().addScaledVector(f3, -dist).addScaledVector(right, offX).add(new V3(0, 0.14, 0));
     // walking / running camera motion (weight of each heavy armored footstep)
     const gw = P.ch.gaitW, ph = P.ch.phase, run = this.sprintK;
-    const bobY = Math.sin(ph * Math.PI * 4) * (0.015 + 0.018 * run) * gw, bobX = Math.sin(ph * Math.PI * 2) * (0.010 + 0.012 * run) * gw;
-    camPos.addScaledVector(right, bobX * (1 - this.aimK * 0.5)); camPos.y += bobY * (1 - this.aimK * 0.45) + this.bump * 0.048;
+    const bobY = Math.sin(ph * Math.PI * 4) * (0.017 + 0.018 * run) * gw, bobX = Math.sin(ph * Math.PI * 2) * (0.011 + 0.012 * run) * gw;
+    camPos.addScaledVector(right, bobX * (1 - this.aimK * 0.5)); camPos.y += bobY * (1 - this.aimK * 0.45) + this.bump * 0.052;
     camPos.addScaledVector(right, P.accel.x * 0.005).addScaledVector(f3, P.accel.z * 0.0035);
-    // Heavy shotgun blast camera shake + sprint rumble
-    const sh = (this.shakeAmt + run * 0.32 + this.dodgeK * 0.2) * SETTINGS.shake, t = this.time;
+    // Heavy shotgun blast camera shake + subtle heavy-armor walking tremor + sprint rumble
+    const sh = (this.shakeAmt + this.walkShake * 0.45 + run * 0.32 + this.dodgeK * 0.2) * SETTINGS.shake, t = this.time;
     camPos.x += this.noise(t * 1.4, 1) * 0.032 * sh;
     camPos.y += this.noise(t * 1.4, 7) * 0.032 * sh;
     camPos.z += this.noise(t * 1.4, 13) * 0.018 * sh;
@@ -351,16 +360,31 @@ export class Game {
     const fovT = lerp(62, 47, this.aimK) + this.shotFov + 10 * this.sprintK * SETTINGS.fovEffect + this.dodgeK * 6 * SETTINGS.fovEffect - this.landK * 3;
     this.fovCur = damp(this.fovCur, fovT, 9, dt); cam.fov = this.fovCur; cam.updateProjectionMatrix();
 
-    // Post-FX: cinematic foreground character soft-focus DOF on aim/shoot + recoil shock blur + chroma
+    // Post-FX: ghost-free centered motion blur + foreground DOF on aim + shotgun blast shockwave distortion!
+    if (!this.hasLastCam) { this.lastYaw = yaw; this.lastPitch = pitch; this.hasLastCam = true; }
     const dyaw = yaw - this.lastYaw, dpitch = pitch - this.lastPitch; this.lastYaw = yaw; this.lastPitch = pitch;
     const u = this.post.cine.uniforms; const mb = SETTINGS.motionBlur;
-    u.uBlur.value = damp(u.uBlur.value, clamp(this.sprintK * 0.85 + this.dodgeK * 0.8 + this.landK * 0.25 + this.shakeAmt * 0.24, 0, 1.35) * mb, 11, dt);
-    u.uDistort.value = (this.sprintK * 0.11 + P.recoil * 0.06) * SETTINGS.fovEffect * Math.min(1, mb + 0.3);
+    u.uBlur.value = damp(u.uBlur.value, clamp(this.sprintK * 0.65 + this.dodgeK * 0.65 + this.landK * 0.2 + this.shakeAmt * 0.18, 0, 1.1) * mb, 11, dt);
+    u.uDistort.value = (this.sprintK * 0.11 + P.recoil * 0.075) * SETTINGS.fovEffect * Math.min(1, mb + 0.3);
     u.uChroma.value = 0.0006 + this.sprintK * 0.0012 + this.shakeAmt * 0.0014;
-    u.uDir.value.set(clamp(dyaw * 0.35 * mb, -0.012, 0.012), clamp(-dpitch * 0.35 * mb, -0.012, 0.012));
+    u.uDir.value.set(clamp(dyaw * 0.12 * mb, -0.0028, 0.0028), clamp(-dpitch * 0.12 * mb, -0.0028, 0.0028));
     u.uHurt.value = P.hurtFlash * 0.8;
     u.uFlash.value = this.fx.flashLight.intensity / 480;
     u.uAimBlur.value = damp(u.uAimBlur.value, this.aimK * 0.88, 8, dt);
+
+    // Shotgun muzzle blast expanding refraction distortion ring
+    if (this.blast > 0.004) {
+      this.blastT = Math.min(1, this.blastT + dt * 4.4);
+      this.blast *= Math.exp(-6.2 * dt);
+      cam.updateMatrixWorld();
+      const proj = this.blastWorld.clone().project(cam);
+      u.uBlastOrigin.value.set(clamp(proj.x * 0.5 + 0.5, 0.08, 0.92), clamp(proj.y * 0.5 + 0.5, 0.08, 0.92));
+      u.uBlast.value = this.blast;
+      u.uBlastT.value = this.blastT;
+    } else {
+      this.blast = 0;
+      u.uBlast.value = 0;
+    }
 
     // Stabilized aim point from unshaken tactical sight ray!
     const rd = f3Base.clone(); let best = 70; const w = rayWorld(camPosStable, rd, 70); if (w) best = w.dist;

@@ -12,36 +12,56 @@ const CinematicShader = {
     uBlur: { value: 0 }, uDir: { value: new THREE.Vector2() }, uChroma: { value: 0.0006 },
     uVig: { value: 0.55 }, uTime: { value: 0 }, uGrain: { value: 0.022 }, uDistort: { value: 0 },
     uHurt: { value: 0 }, uFlash: { value: 0 }, uAimBlur: { value: 0 },
+    uBlast: { value: 0 }, uBlastT: { value: 0 }, uBlastOrigin: { value: new THREE.Vector2(0.54, 0.48) },
   },
   vertexShader: 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
   fragmentShader: `
-    uniform sampler2D tDiffuse; uniform float uBlur,uChroma,uVig,uTime,uGrain,uDistort,uHurt,uFlash,uAimBlur; uniform vec2 uDir;
+    uniform sampler2D tDiffuse; uniform float uBlur,uChroma,uVig,uTime,uGrain,uDistort,uHurt,uFlash,uAimBlur,uBlast,uBlastT;
+    uniform vec2 uDir,uBlastOrigin;
     varying vec2 vUv;
     float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233)))*43758.5453); }
     void main(){
       vec2 c = vUv - 0.5; float r2 = dot(c,c);
-      vec2 uv = vUv + c * r2 * uDistort;                 // movement/acceleration lens distortion
-      float amt = uBlur * 0.045;
+      vec2 uv = vUv + c * r2 * uDistort;
+
+      // Shotgun blast screen-space shockwave refraction ring expanding from muzzle
+      float blastChroma = 0.0;
+      if (uBlast > 0.005) {
+        vec2 bd = uv - uBlastOrigin;
+        vec2 bdAsp = vec2(bd.x * 1.6, bd.y);
+        float dist = length(bdAsp);
+        float ringR = mix(0.04, 0.72, uBlastT);
+        float band = exp(-pow((dist - ringR) / 0.068, 2.0));
+        float wave = sin((dist - ringR) * 44.0) * band * uBlast;
+        vec2 dir = dist > 0.001 ? bd / dist : vec2(0.0);
+        // Subtle inner heat warp near barrel + crisp traveling pressure ring
+        float heat = exp(-dist * 7.5) * uBlast * 0.008 * sin(uTime * 55.0 + dist * 40.0);
+        uv += dir * (wave * 0.022 + heat);
+        blastChroma = (band * 0.0085 + exp(-dist * 5.0) * 0.004) * uBlast;
+      }
+
+      // Centered subtle motion blur (fixes double-image ghosting when walking forward & turning!)
+      float amt = uBlur * 0.015;
       vec3 col = vec3(0.0);
-      const int N = 9;
+      const int N = 5;
       for(int i=0;i<N;i++){
-        float t = float(i)/float(N-1);
-        vec2 off = c * (t * amt * (0.35 + r2 * 5.0)) + uDir * t;   // radial + directional (camera velocity)
+        float t = float(i)/float(N-1) - 0.5;
+        vec2 off = c * (t * amt * (0.3 + r2 * 3.5)) + uDir * t;
         vec2 u = uv - off;
-        vec2 ca = c * (uChroma * (0.6 + r2 * 6.0) + uBlur*0.0016);
+        vec2 ca = c * (uChroma * (0.5 + r2 * 4.5) + blastChroma);
         col.r += texture2D(tDiffuse, u + ca).r;
         col.g += texture2D(tDiffuse, u).g;
         col.b += texture2D(tDiffuse, u - ca).b;
       }
       col /= float(N);
+
       // Cinematic foreground shallow-DOF character soft-focus while aiming/shooting (keeps center sight razor sharp!)
       if (uAimBlur > 0.01) {
-        // Mask targets left-foreground character zone (x < 0.44, y < 0.78) smoothly away from center crosshair (0.5, 0.5)
-        float centerClear = smoothstep(0.14, 0.34, length(c * vec2(1.25, 1.0)));
-        float leftZone = smoothstep(0.50, 0.24, vUv.x) * smoothstep(0.92, 0.35, vUv.y);
-        float dof = clamp(leftZone * 0.85 + centerClear * 0.22, 0.0, 1.0) * uAimBlur;
+        float centerClear = smoothstep(0.16, 0.36, length(c * vec2(1.25, 1.0)));
+        float leftZone = smoothstep(0.46, 0.22, vUv.x) * smoothstep(0.92, 0.35, vUv.y);
+        float dof = clamp(leftZone * 0.85 + centerClear * 0.2, 0.0, 1.0) * uAimBlur;
         if (dof > 0.01) {
-          float rad = dof * 0.0048;
+          float rad = dof * 0.0042;
           vec3 bokeh = col;
           bokeh += texture2D(tDiffuse, uv + vec2( rad,  0.0)).rgb;
           bokeh += texture2D(tDiffuse, uv + vec2(-rad,  0.0)).rgb;
@@ -51,7 +71,7 @@ const CinematicShader = {
           bokeh += texture2D(tDiffuse, uv + vec2(-rad * 0.72,  rad)).rgb;
           bokeh += texture2D(tDiffuse, uv + vec2( rad * 0.72, -rad)).rgb;
           bokeh += texture2D(tDiffuse, uv + vec2(-rad * 0.72, -rad)).rgb;
-          col = mix(col, bokeh / 9.0, clamp(dof * 1.15, 0.0, 1.0));
+          col = mix(col, bokeh / 9.0, clamp(dof * 1.1, 0.0, 1.0));
         }
       }
       float lum = dot(col, vec3(0.2126,0.7152,0.0722));
@@ -60,7 +80,7 @@ const CinematicShader = {
       col *= 1.0 - (uVig + uAimBlur * 0.14) * smoothstep(0.18, 0.85, r2 * 2.2);
       col += (h(vUv * 1000.0 + uTime) - 0.5) * uGrain * (0.4 + 0.6 * (1.0 - lum));
       col = mix(col, col * vec3(1.6,0.25,0.2), uHurt * smoothstep(0.1, 0.6, r2 * 2.0));
-      col += vec3(1.0,0.55,0.2) * uFlash * 0.14;
+      col += vec3(1.0,0.58,0.22) * (uFlash * 0.16 + uBlast * 0.05);
       gl_FragColor = vec4(col, 1.0);
     }`,
 };

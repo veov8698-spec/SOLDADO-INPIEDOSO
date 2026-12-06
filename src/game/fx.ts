@@ -36,12 +36,18 @@ export class Particles {
         }`,
       fragmentShader: `
         varying vec2 vUv; varying float vA; varying vec3 vC; varying float vR;
+        float wnoise(vec2 p){
+          return sin(p.x*3.7 + sin(p.y*2.9))*0.5 + sin(p.y*5.3 - cos(p.x*4.1))*0.3 + sin((p.x+p.y)*7.1)*0.2;
+        }
         void main(){
           float d = length(vUv);
-          float n = sin(vUv.x * 7.0 + vR * 5.0) * sin(vUv.y * 6.0 - vR * 3.0) * 0.14;
-          float a = smoothstep(1.0, 0.15, d + n);
-          a *= a;
-          gl_FragColor = vec4(vC, a * vA);
+          float n = wnoise(vUv * 2.2 + vec2(vR * 1.7, -vR * 1.3)) * 0.22;
+          float n2 = wnoise(vUv * 4.5 - vec2(vR * 2.3, vR * 1.1)) * 0.10;
+          float a = smoothstep(1.0, 0.12, d + n + n2);
+          a = pow(a, 1.55);
+          // subtle wispy cloud shading (brighter upper edge, darker core)
+          vec3 col = vC * (0.85 + 0.25 * (vUv.y * 0.5 + 0.5) + n * 0.25);
+          gl_FragColor = vec4(col, a * vA);
         }`,
     });
     this.mesh = new THREE.Mesh(g, mat);
@@ -94,16 +100,39 @@ function radialTex(inner: string, outer: string, size = 128) {
 // ---------- Effects manager ----------
 export class FX {
   group = new THREE.Group();
-  smoke = new Particles(260, false);
-  glow = new Particles(260, true);
-  flashLight = new THREE.PointLight(0xff9a45, 0, 22, 2);
+  smoke = new Particles(420, false);
+  glow = new Particles(300, true);
+  flashLight = new THREE.PointLight(0xff9a45, 0, 26, 2);
   hitLight = new THREE.PointLight(0xffc27a, 0, 10, 2);
   flashT = 0; hitT = 0;
   decals: THREE.Mesh[] = []; decalHead = 0;
   shells: { m: THREE.Object3D; v: THREE.Vector3; w: THREE.Vector3; life: number; bounces: number }[] = [];
   onShellBounce: (() => void) | null = null;
+  private shockMesh: THREE.Mesh;
+  private shockMat: THREE.ShaderMaterial;
+  private shockT = 1;
+  private smokeAccum = 0;
   constructor(scene: THREE.Scene, shellProto: THREE.Object3D | null) {
     this.group.add(this.smoke.mesh, this.glow.mesh);
+    // 3D Volumetric muzzle blast shockwave ring
+    this.shockMat = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+      uniforms: { uT: { value: 1 } },
+      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: `
+        varying vec2 vUv; uniform float uT;
+        void main(){
+          float r = length(vUv);
+          float ring = exp(-pow((r - 0.78) / 0.14, 2.0));
+          float inner = exp(-pow((r - 0.45) / 0.18, 2.0)) * 0.45;
+          float a = (ring + inner) * pow(1.0 - clamp(uT, 0.0, 1.0), 1.8) * 0.65;
+          vec3 col = mix(vec3(1.0, 0.72, 0.35), vec3(0.85, 0.9, 1.0), uT);
+          gl_FragColor = vec4(col * a, a);
+        }`,
+    });
+    this.shockMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), this.shockMat);
+    this.shockMesh.visible = false; this.shockMesh.frustumCulled = false; this.shockMesh.renderOrder = 12;
+    this.group.add(this.shockMesh);
     scene.add(this.group, this.flashLight, this.hitLight);
     const dtex = radialTex('rgba(0,0,0,0.85)', 'rgba(0,0,0,0)');
     const dm = new THREE.MeshBasicMaterial({ map: dtex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, color: 0x111111 });
@@ -116,22 +145,64 @@ export class FX {
   }
   r(a: number) { return (Math.random() - 0.5) * a; }
   muzzleFlash(p: THREE.Vector3, d: THREE.Vector3) {
-    this.flashLight.position.copy(p).addScaledVector(d, 0.4); this.flashLight.intensity = 140; this.flashT = 0.075;
+    this.flashLight.position.copy(p).addScaledVector(d, 0.4); this.flashLight.intensity = 180; this.flashT = 0.085;
+    // Trigger 3D muzzle shockwave ring oriented perpendicular to barrel direction
+    this.shockT = 0;
+    this.shockMesh.visible = true;
+    this.shockMesh.position.copy(p).addScaledVector(d, 0.18);
+    this.shockMesh.lookAt(p.clone().addScaledVector(d, 5));
+    this.shockMesh.scale.setScalar(0.25);
+
     const v = new THREE.Vector3();
-    for (let i = 0; i < 3; i++) this.glow.spawn(p.clone().addScaledVector(d, 0.1 + i * 0.28), v.set(0, 0, 0), 0.3 - i * 0.07, 0.055, i === 0 ? 0xfff3d0 : 0xff9a3a, 1.1, 0.25, 1, 0);
-    this.glow.spawn(p.clone().addScaledVector(d, 0.05), v.set(0, 0, 0), 0.55, 0.045, 0xff6a1a, 0.5, 0.4, 1, 0);
-    for (let i = 0; i < 26; i++) {
-      v.copy(d).multiplyScalar(14 + Math.random() * 22).add(new THREE.Vector3(this.r(6), this.r(6), this.r(6)));
-      this.glow.spawn(p.clone().addScaledVector(d, 0.2), v, 0.035 + Math.random() * 0.03, 0.18 + Math.random() * 0.3, 0xffb050, 2.0, -0.02, 2.4, 6);
+    for (let i = 0; i < 4; i++) this.glow.spawn(p.clone().addScaledVector(d, 0.08 + i * 0.24), d.clone().multiplyScalar(2.5), 0.34 - i * 0.06, 0.06, i === 0 ? 0xfff5d8 : 0xff9a3a, 1.15, 0.35, 1.5, 0);
+    this.glow.spawn(p.clone().addScaledVector(d, 0.06), v.set(0, 0, 0), 0.65, 0.055, 0xff6a1a, 0.55, 0.5, 1, 0);
+    // Hot glowing ember shower
+    for (let i = 0; i < 34; i++) {
+      v.copy(d).multiplyScalar(12 + Math.random() * 24).add(new THREE.Vector3(this.r(7), this.r(7), this.r(7)));
+      this.glow.spawn(p.clone().addScaledVector(d, 0.18), v, 0.032 + Math.random() * 0.03, 0.20 + Math.random() * 0.35, 0xffb858, 2.0, -0.02, 2.2, 6);
     }
-    for (let i = 0; i < 14; i++) {
-      v.copy(d).multiplyScalar(2.5 + Math.random() * 5).add(new THREE.Vector3(this.r(1.6), 0.6 + Math.random() * 0.9, this.r(1.6)));
-      this.smoke.spawn(p.clone().addScaledVector(d, 0.3 + Math.random() * 0.3), v, 0.28 + Math.random() * 0.2, 2.6 + Math.random() * 2.2, 0x6a6762, 0.34, 1.5 + Math.random(), 1.5, -0.3);
+    // Layered forward gas jet + swirling cordite smoke blast
+    const up = new THREE.Vector3(0, 1, 0);
+    const rt = new THREE.Vector3().crossVectors(d, up).normalize();
+    const u2 = new THREE.Vector3().crossVectors(rt, d).normalize();
+    for (let i = 0; i < 20; i++) {
+      const ang = (i / 20) * Math.PI * 2 + Math.random() * 0.3;
+      const radial = 1.4 + Math.random() * 2.4;
+      v.copy(d).multiplyScalar(3.2 + Math.random() * 6.5)
+        .addScaledVector(rt, Math.cos(ang) * radial)
+        .addScaledVector(u2, Math.sin(ang) * radial + 0.45);
+      const warm = i < 6 ? 0x8f8274 : 0x6c6a66;
+      this.smoke.spawn(p.clone().addScaledVector(d, 0.16 + Math.random() * 0.35), v, 0.22 + Math.random() * 0.18, 2.2 + Math.random() * 2.2, warm, 0.36, 1.45 + Math.random() * 0.8, 2.2, -0.35);
+    }
+  }
+  /** Realistic continuous barrel smoke ribbon that follows the exact 3D trajectory of the moving shotgun */
+  smokeTrail(prevPos: THREE.Vector3, curPos: THREE.Vector3, barrelDir: THREE.Vector3, dt: number, heat: number) {
+    if (heat <= 0.02) return;
+    const rate = 26 * heat + 10; // particles/sec scales down smoothly as barrel cools
+    this.smokeAccum += dt * rate;
+    const dist = prevPos.distanceTo(curPos);
+    const count = Math.min(4, Math.max(Math.floor(this.smokeAccum), dist > 0.06 ? 2 : 0));
+    if (count <= 0) return;
+    this.smokeAccum = Math.max(0, this.smokeAccum - count);
+    const muzzleVel = curPos.clone().sub(prevPos).divideScalar(Math.max(dt, 1e-3));
+    if (muzzleVel.length() > 6) muzzleVel.setLength(6);
+    for (let i = 0; i < count; i++) {
+      const t = (i + 0.5) / count;
+      const spawnP = prevPos.clone().lerp(curPos, t).addScaledVector(barrelDir, 0.03);
+      // Inherit subtle gun swing momentum + gentle curl drift + warm upward buoyancy
+      const swirl = performance.now() * 0.002 + i * 1.7;
+      const v = muzzleVel.clone().multiplyScalar(0.16)
+        .addScaledVector(barrelDir, 0.28 * heat)
+        .add(new THREE.Vector3(Math.sin(swirl) * 0.14 + this.r(0.18), 0.34 + 0.28 * heat + Math.random() * 0.18, Math.cos(swirl) * 0.14 + this.r(0.18)));
+      const sz = 0.065 + 0.045 * heat + Math.random() * 0.03;
+      const alpha = (0.14 + 0.18 * heat);
+      const col = heat > 0.55 ? 0x878078 : 0x706e6a;
+      this.smoke.spawn(spawnP, v, sz, 1.45 + Math.random() * 0.95, col, alpha, 0.55 + 0.35 * heat, 1.4, -0.22);
     }
   }
   smokeLinger(p: THREE.Vector3, d: THREE.Vector3) {
-    const v = new THREE.Vector3(this.r(0.3), 0.35 + Math.random() * 0.3, this.r(0.3));
-    this.smoke.spawn(p.clone().addScaledVector(d, 0.2), v, 0.14, 1.8, 0x77746f, 0.22, 0.7, 1.2, -0.15);
+    const v = new THREE.Vector3(this.r(0.25), 0.38 + Math.random() * 0.25, this.r(0.25));
+    this.smoke.spawn(p.clone().addScaledVector(d, 0.05), v, 0.09, 1.6, 0x77746f, 0.22, 0.65, 1.3, -0.2);
   }
   sparks(p: THREE.Vector3, n: THREE.Vector3, count = 14, power = 1) {
     const v = new THREE.Vector3();
@@ -172,6 +243,12 @@ export class FX {
   }
   update(dt: number) {
     this.smoke.update(dt); this.glow.update(dt);
+    if (this.shockT < 1) {
+      this.shockT = Math.min(1, this.shockT + dt * 5.8);
+      this.shockMat.uniforms.uT.value = this.shockT;
+      this.shockMesh.scale.setScalar(0.28 + this.shockT * 2.1);
+      if (this.shockT >= 1) this.shockMesh.visible = false;
+    }
     if (this.flashT > 0) { this.flashT -= dt; this.flashLight.intensity = Math.max(0, this.flashLight.intensity * Math.exp(-dt * 28)); if (this.flashT <= 0) this.flashLight.intensity = 0; }
     if (this.hitT > 0) { this.hitT -= dt; this.hitLight.intensity *= Math.exp(-dt * 24); if (this.hitT <= 0) this.hitLight.intensity = 0; }
     const q = new THREE.Quaternion(), e = new THREE.Euler();

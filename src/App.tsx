@@ -146,7 +146,7 @@ export default function App() {
           </div>
           {/* controls legend */}
           <div className="pointer-events-none absolute left-8 top-40 space-y-1.5 text-[12px] text-stone-300/90">
-            {[['Mouse', 'Câmera 360°'], ['Scroll', 'Zoom'], ['RMB', 'Mirar'], ['LMB', 'Atirar'], ['1 / Q / E', 'Espada (costas) / Golpes'], ['Space', 'Pular'], ['Shift', 'Correr / (toque) Esquivar'], ['R', 'Recarregar'], ['2 / X', 'Guardar/sacar armas'], ['P', 'Opções']].map(([k, v]) => (
+            {[['W A S D', 'Andar'], ['Mouse', 'Câmera 360°'], ['Scroll', 'Zoom'], ['RMB', 'Mirar'], ['LMB', 'Atirar'], ['R', 'Recarregar (cinemático)'], ['Space', 'Pular'], ['Shift', 'Correr / Esquivar'], ['2 / X', 'Guardar/sacar escopeta'], ['P', 'Opções']].map(([k, v]) => (
               <div key={k} className="flex items-center gap-2"><span className={keyCls}>{k}</span><span className="tracking-wide">{v}</span></div>
             ))}
           </div>
@@ -198,7 +198,7 @@ export default function App() {
           </div>
           {/* hotbar */}
           <div className="pointer-events-none absolute bottom-8 left-8 flex items-end gap-2">
-            {[{ n: 'Espada', i: '🗡', on: s.swordOut, c: '' }, { n: 'Escopeta', i: '🔫', on: s.gunOut, c: String(s.ammo) }, { n: 'Frasco', i: '⚗', on: false, c: '3' }].map((w, i) => (
+            {[{ n: 'Escopeta', i: '🔫', on: s.gunOut, c: String(s.ammo) }, { n: 'Frasco', i: '⚗', on: false, c: '3' }].map((w, i) => (
               <div key={i} className={`relative flex h-20 w-20 items-center justify-center border bg-black/60 text-3xl ${w.on ? 'border-amber-500/80' : 'border-stone-600/60 opacity-70'}`} style={{ boxShadow: w.on ? '0 0 12px rgba(255,170,50,.3)' : 'none' }}>
                 <span className="opacity-90">{w.i}</span><span className="absolute bottom-0.5 right-1.5 text-sm text-stone-100">{w.c}</span>
               </div>
@@ -237,7 +237,7 @@ export default function App() {
               <>
                 {!showCfg && (
                   <div className="mt-6 grid grid-cols-2 gap-x-8 gap-y-1.5 text-[12px] text-stone-300">
-                    {[['W A S D', 'Andar livre 360° (frente/lados/ré)'], ['Mouse / Arrastar', 'Câmera 360° livre'], ['Scroll / Setas', 'Zoom / Girar câmera'], ['Shift (segurar)', 'Correr → Sprint'], ['Shift (toque)', 'Esquiva'], ['Espaço', 'Pular'], ['RMB / LMB', 'Mirar / Atirar (1 mão)'], ['1', 'Sacar / guardar espada nas costas'], ['Q / E', 'Combo / golpe pesado'], ['R', 'Recarregar escopeta'], ['X · 2', 'Guardar / sacar armas'], ['P / Esc', 'Opções / Pausar']].map(([k, v]) => (
+                    {[['W A S D', 'Andar livre 360° (frente/lados/ré)'], ['Mouse / Arrastar', 'Câmera 360° livre'], ['Scroll / Setas', 'Zoom / Girar câmera'], ['Shift (segurar)', 'Correr → Sprint'], ['Shift (toque)', 'Esquiva'], ['Espaço', 'Pular'], ['RMB / LMB', 'Mirar / Atirar (1 mão)'], ['R', 'Recarga cinematográfica (1 mão)'], ['X · 2', 'Guardar / sacar escopeta'], ['P / Esc', 'Opções / Pausar']].map(([k, v]) => (
                       <div key={k} className="flex items-center justify-between gap-2 border-b border-stone-800 py-0.5"><span className="text-amber-200/90">{k}</span><span className="text-stone-400">{v}</span></div>
                     ))}
                   </div>

@@ -31,6 +31,7 @@ export function dirQ(dir: THREE.Vector3, roll = 0, out = new Q4()) {
 export interface HandSpec {
   off: THREE.Vector3; q: THREE.Quaternion; hold: number; // weapon grip target relative to shoulder joint (chest frame) + equip weight 0..1
   hOff: THREE.Vector3; hQ: THREE.Quaternion;              // holster frame relative to chest joint (chest frame)
+  gripAlt?: number; free?: number;                         // reload: 0..1 palm on receiver / 0..1 weapon airborne (tossed)
 }
 export const makeHand = (): HandSpec => ({ off: new V3(), q: new Q4(), hold: 1, hOff: new V3(), hQ: new Q4() });
 
@@ -427,6 +428,7 @@ export class Character {
   phase = 0; gaitW = 0; time = 0;
   spr = { pitch: 0, pitchV: 0, roll: 0, rollV: 0, hy: 0, hyV: 0, hp: 0, hpV: 0, stomp: 0, stompV: 0 };
   private groundFix = 0;
+  private bodyGripP = new V3();
   weaponL: THREE.Object3D | null = null; weaponR: THREE.Object3D | null = null;
   attach: Record<'L' | 'R', { q: THREE.Quaternion; p: THREE.Vector3 }> = { L: { q: new Q4(), p: new V3() }, R: { q: new Q4(), p: new V3() } };
   woff = { L: new V3(), R: new V3(), Lv: new V3(), Rv: new V3() };
@@ -475,6 +477,12 @@ export class Character {
     const dir = this.restWP[hand].clone().sub(this.restWP[fore]).normalize();
     const hold = dir.multiplyScalar(along).add(extra);
     this.attach[side].q.copy(q); this.attach[side].p.copy(hold).applyQuaternion(H0.clone().invert());
+  }
+
+  /** palm position on the shotgun receiver (gun-local, scaled) used by the reload catch */
+  setBodyGrip(bodyLocal: THREE.Vector3) {
+    const at = this.attach.R;
+    this.bodyGripP.copy(at.p).sub(bodyLocal.clone().applyQuaternion(at.q));
   }
 
   setLOD(i: number) {
@@ -542,13 +550,21 @@ export class Character {
     // Capture current Mixamo animated arm pose so partial equip transitions blend smoothly from Mixamo -> IK
     const mixUpQ = up.quaternion.clone(), mixFaQ = fa.quaternion.clone(), mixHdQ = hd.quaternion.clone();
     const sh = this.wpos(up, new V3());
-    const at = this.attach[side];
+    const at0 = this.attach[side];
+    // Reload choreography: gripAlt blends the palm from the pistol grip to the receiver ("corpo") of the shotgun
+    const gAlt = side === 'R' ? clamp(spec.gripAlt ?? 0, 0, 1) : 0;
+    const free = side === 'R' ? clamp(spec.free ?? 0, 0, 1) : 0;
+    const at = gAlt > 0.001
+      ? { p: at0.p.clone().lerp(this.bodyGripP, gAlt), q: at0.q }
+      : at0;
     const holdPos = spec.off.clone().applyQuaternion(this.chestQ).add(sh).add(this.woff[side]);
     const holdQ = this.chestQ.clone().multiply(spec.q);
     const wantPos = holPos.clone().lerp(holdPos, e);
     const wantQ = holQ.clone().slerp(holdQ, e);
+    const wantPos0 = wantPos.clone(), wantQ0 = wantQ.clone();
     const handQ = wantQ.clone().multiply(at.q.clone().invert());
     const hTarget = wantPos.clone().sub(at.p.clone().applyQuaternion(handQ));
+    if (free > 0.001) hTarget.y -= 0.075 * free; // hand trails just under the tossed weapon
     const reach = (this.len.upper + this.len.fore) * 0.985;
     const rel = hTarget.clone().sub(sh); if (rel.length() > reach) hTarget.copy(sh).addScaledVector(rel.setLength(reach), 1);
 
@@ -586,6 +602,7 @@ export class Character {
       const t = sstep(0.75, 1, e);
       weapon.position.copy(wantPos.lerp(hp, t));
       weapon.quaternion.copy(wantQ.slerp(wq, t));
+      if (free > 0.001) { weapon.position.lerp(wantPos0, free); weapon.quaternion.slerp(wantQ0, free); }
     }
   }
 
