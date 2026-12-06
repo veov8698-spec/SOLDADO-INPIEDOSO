@@ -1,0 +1,130 @@
+import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
+
+const CinematicShader = {
+  uniforms: {
+    tDiffuse: { value: null as any },
+    uBlur: { value: 0 }, uDir: { value: new THREE.Vector2() }, uChroma: { value: 0.0006 },
+    uVig: { value: 0.55 }, uTime: { value: 0 }, uGrain: { value: 0.022 }, uDistort: { value: 0 },
+    uHurt: { value: 0 }, uFlash: { value: 0 },
+  },
+  vertexShader: 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+  fragmentShader: `
+    uniform sampler2D tDiffuse; uniform float uBlur,uChroma,uVig,uTime,uGrain,uDistort,uHurt,uFlash; uniform vec2 uDir;
+    varying vec2 vUv;
+    float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233)))*43758.5453); }
+    void main(){
+      vec2 c = vUv - 0.5; float r2 = dot(c,c);
+      vec2 uv = vUv + c * r2 * uDistort;                 // movement/acceleration lens distortion
+      float amt = uBlur * 0.045;
+      vec3 col = vec3(0.0);
+      const int N = 9;
+      for(int i=0;i<N;i++){
+        float t = float(i)/float(N-1);
+        vec2 off = c * (t * amt * (0.35 + r2 * 5.0)) + uDir * t;   // radial + directional (camera velocity)
+        vec2 u = uv - off;
+        vec2 ca = c * (uChroma * (0.6 + r2 * 6.0) + uBlur*0.0016);
+        col.r += texture2D(tDiffuse, u + ca).r;
+        col.g += texture2D(tDiffuse, u).g;
+        col.b += texture2D(tDiffuse, u - ca).b;
+      }
+      col /= float(N);
+      float lum = dot(col, vec3(0.2126,0.7152,0.0722));
+      col = mix(vec3(lum), col, 0.9);                      // slight desaturation
+      col *= vec3(1.02, 1.0, 0.97);
+      col *= 1.0 - uVig * smoothstep(0.18, 0.85, r2 * 2.2);
+      col += (h(vUv * 1000.0 + uTime) - 0.5) * uGrain * (0.4 + 0.6 * (1.0 - lum));
+      col = mix(col, col * vec3(1.6,0.25,0.2), uHurt * smoothstep(0.1, 0.6, r2 * 2.0));
+      col += vec3(1.0,0.55,0.2) * uFlash * 0.12;
+      gl_FragColor = vec4(col, 1.0);
+    }`,
+};
+
+export interface PostQualityOpts { samples: number; aoScale: number; aoSamples: number }
+
+export class Post {
+  composer: EffectComposer; gtao: GTAOPass; bloom: UnrealBloomPass; cine: ShaderPass; pass: RenderPass;
+  private aoScale = 0.5;
+  private samples = 2;
+
+  constructor(
+    public renderer: THREE.WebGLRenderer,
+    scene: THREE.Scene,
+    camera: THREE.PerspectiveCamera,
+    w: number,
+    h: number,
+    hideForAO: THREE.Object3D[],
+    opts: PostQualityOpts = { samples: 2, aoScale: 0.5, aoSamples: 8 },
+  ) {
+    this.aoScale = opts.aoScale;
+    this.samples = Math.min(opts.samples, renderer.capabilities.maxSamples || 0);
+    const pr = renderer.getPixelRatio();
+    const pw = Math.max(1, Math.round(w * pr)), ph = Math.max(1, Math.round(h * pr));
+
+    const rt = new THREE.WebGLRenderTarget(pw, ph, { type: THREE.HalfFloatType, samples: this.samples });
+    this.composer = new EffectComposer(renderer, rt);
+    this.composer.setPixelRatio(pr);
+    this.pass = new RenderPass(scene, camera); this.composer.addPass(this.pass);
+
+    const aow = Math.max(64, Math.round(pw * this.aoScale)), aoh = Math.max(64, Math.round(ph * this.aoScale));
+    this.gtao = new GTAOPass(scene, camera, aow, aoh);
+    this.gtao.output = GTAOPass.OUTPUT.Default;
+    this.gtao.blendIntensity = 1.0;
+    const origSetSize = this.gtao.setSize.bind(this.gtao);
+    this.gtao.setSize = (width: number, height: number) => {
+      origSetSize(Math.max(64, Math.round(width * this.aoScale)), Math.max(64, Math.round(height * this.aoScale)));
+    };
+    this.tuneAO(opts.aoSamples);
+    const orig = this.gtao.render.bind(this.gtao);
+    (this.gtao as any).render = (...a: any[]) => { hideForAO.forEach((o) => (o.visible = false)); (orig as any)(...a); hideForAO.forEach((o) => (o.visible = true)); };
+    this.composer.addPass(this.gtao);
+
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(pw, ph), 0.55, 0.65, 1.0);
+    this.composer.addPass(this.bloom);
+    this.cine = new ShaderPass(CinematicShader as any); this.composer.addPass(this.cine);
+    this.composer.addPass(new OutputPass());
+    this.composer.setSize(w, h);
+  }
+
+  private tuneAO(aoSamples: number) {
+    try {
+      const pdSamples = Math.max(4, Math.min(12, aoSamples));
+      this.gtao.updateGtaoMaterial({ radius: 0.45, distanceExponent: 1.4, thickness: 1.2, scale: 1.3, samples: aoSamples, distanceFallOff: 1, screenSpaceRadius: false });
+      this.gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 5, radiusExponent: 1, rings: 2, samples: pdSamples });
+    } catch { /* optional tuning */ }
+  }
+
+  applyQuality(opts: PostQualityOpts, w: number, h: number, pr: number) {
+    this.aoScale = opts.aoScale;
+    this.tuneAO(opts.aoSamples);
+    const wantSamples = Math.min(opts.samples, this.renderer.capabilities.maxSamples || 0);
+    this.composer.setPixelRatio(pr);
+    if (wantSamples !== this.samples) {
+      this.samples = wantSamples;
+      const pw = Math.max(1, Math.round(w * pr)), ph = Math.max(1, Math.round(h * pr));
+      const rt = new THREE.WebGLRenderTarget(pw, ph, { type: THREE.HalfFloatType, samples: this.samples });
+      this.composer.reset(rt);
+    }
+    this.composer.setSize(w, h);
+  }
+
+  resize(w: number, h: number, pr?: number) {
+    if (pr !== undefined) this.composer.setPixelRatio(pr);
+    this.composer.setSize(w, h);
+  }
+
+  render(dt: number) { this.composer.render(dt); }
+
+  dispose() {
+    try {
+      this.gtao.dispose();
+      this.bloom.dispose();
+      this.composer.dispose();
+    } catch { /* ignore */ }
+  }
+}

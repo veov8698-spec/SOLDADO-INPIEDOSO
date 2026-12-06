@@ -1,0 +1,675 @@
+import * as THREE from 'three';
+import { K, clamp, lerp, sstep, damp } from './config';
+
+const V3 = THREE.Vector3, Q4 = THREE.Quaternion;
+const T = {
+  v1: new V3(), v2: new V3(), v3: new V3(), v4: new V3(), v5: new V3(),
+  q1: new Q4(), q2: new Q4(), q3: new Q4(), q4: new Q4(),
+  e: new THREE.Euler(0, 0, 0, 'YXZ'),
+};
+const san = (n: string) => n.replace(/[.\s]/g, '');
+const D2R = Math.PI / 180;
+
+/** weapon orientation from forward azimuth (0 = +Z, + toward +X/left), elevation, roll (deg). */
+export function aimQ(az: number, el: number, roll = 0, out = new Q4()) {
+  const a = az * D2R, e = el * D2R;
+  const z = new V3(Math.sin(a) * Math.cos(e), Math.sin(e), Math.cos(a) * Math.cos(e)).normalize();
+  const up = Math.abs(z.y) > 0.97 ? new V3(0, 0, 1) : new V3(0, 1, 0);
+  const x = new V3().crossVectors(up, z).normalize(); const y = new V3().crossVectors(z, x);
+  out.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+  if (roll) out.multiply(T.q4.setFromAxisAngle(new V3(0, 0, 1), roll * D2R));
+  return out;
+}
+export function dirQ(dir: THREE.Vector3, roll = 0, out = new Q4()) {
+  const z = dir.clone().normalize(); const up = Math.abs(z.y) > 0.97 ? new V3(0, 0, 1) : new V3(0, 1, 0);
+  const x = new V3().crossVectors(up, z).normalize(); const y = new V3().crossVectors(z, x);
+  out.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+  if (roll) out.multiply(T.q4.setFromAxisAngle(new V3(0, 0, 1), roll * D2R));
+  return out;
+}
+
+export interface HandSpec {
+  off: THREE.Vector3; q: THREE.Quaternion; hold: number; // weapon grip target relative to shoulder joint (chest frame) + equip weight 0..1
+  hOff: THREE.Vector3; hQ: THREE.Quaternion;              // holster frame relative to chest joint (chest frame)
+}
+export const makeHand = (): HandSpec => ({ off: new V3(), q: new Q4(), hold: 1, hOff: new V3(), hQ: new Q4() });
+
+export interface PoseIn {
+  dt: number; time: number;
+  vel: THREE.Vector3; accel: THREE.Vector3; speed: number; // model frame: x = left, z = forward (m/s)
+  grounded: boolean; vy: number; landT: number; crouch: number; dodge: number;
+  turnRate: number; lean: number; chestYaw: number; chestPitch: number; hipsYaw: number; stance: number;
+  left: HandSpec; right: HandSpec; swingArms: number;
+  twoHandGun?: number;
+  forendLocal?: THREE.Vector3;
+}
+
+interface LocoClip {
+  dur: number;
+  loop: boolean;
+  times: number[];
+  hipsOff: number[];
+  stepsL: number[];
+  stepsR: number[];
+  rot: Record<string, number[]>;
+}
+
+const LOCO_NAMES = ['idle', 'walk', 'run', 'strafeLWalk', 'strafeRWalk', 'strafeL', 'strafeR', 'turnL', 'turnR', 'jump'] as const;
+type LocoName = (typeof LOCO_NAMES)[number];
+
+/** Closest point on segment AB to P, then push P outside capsule of radius r (with optional back-Z push bias) */
+function collideCapsule(p: THREE.Vector3, a: THREE.Vector3, b: THREE.Vector3, r: number, backDir: THREE.Vector3) {
+  const ab = T.v4.copy(b).sub(a);
+  const lenSq = ab.lengthSq();
+  let t = 0;
+  if (lenSq > 1e-6) t = clamp(T.v5.copy(p).sub(a).dot(ab) / lenSq, 0, 1);
+  const closest = T.v4.multiplyScalar(t).add(a);
+  const diff = T.v5.copy(p).sub(closest);
+  const dist = diff.length();
+  if (dist < r) {
+    if (dist > 1e-4) diff.divideScalar(dist);
+    else diff.copy(backDir);
+    // Bias push toward backDir so cape glides cleanly behind legs/armor instead of wrapping forward
+    if (diff.dot(backDir) < 0.25) diff.addScaledVector(backDir, 0.75).normalize();
+    p.copy(closest).addScaledVector(diff, r);
+  }
+}
+
+class Cloth {
+  cols: number; rows: number;
+  bones: THREE.Bone[][] = []; restM: THREE.Vector3[][] = []; restOff: THREE.Vector3[][] = []; restDir: THREE.Vector3[][] = [];
+  restLen: number[][] = []; latLen: number[][] = [];
+  P: THREE.Vector3[][] = []; Pp: THREE.Vector3[][] = []; init = false; t = 0;
+  private capPts = {
+    hips: new V3(), spine: new V3(),
+    tl: new V3(), sl: new V3(), fl: new V3(),
+    tr: new V3(), sr: new V3(), fr: new V3(),
+    back: new V3(),
+  };
+
+  constructor(meta: any, public ch: Character) {
+    this.cols = meta.cols; this.rows = meta.rows;
+    const chestRest = ch.restWP.Chest;
+    for (let c = 0; c < this.cols; c++) {
+      this.bones.push([]); this.restM.push([]); this.restOff.push([]); this.restDir.push([]); this.P.push([]); this.Pp.push([]); this.restLen.push([]); this.latLen.push([]);
+      for (let r = 0; r < this.rows; r++) {
+        this.bones[c].push(ch.bones[`Cape_c${c}_r${r}`]);
+        const p = new V3().fromArray(meta.particles[c][r]); this.restM[c].push(p); this.restOff[c].push(p.clone().sub(chestRest));
+        this.P[c].push(new V3()); this.Pp[c].push(new V3());
+      }
+      for (let r = 0; r < this.rows; r++) {
+        const nn = this.restM[c][Math.min(r + 1, this.rows - 1)];
+        this.restDir[c].push((r < this.rows - 1 ? nn.clone().sub(this.restM[c][r]) : this.restM[c][r].clone().sub(this.restM[c][r - 1])).normalize());
+        this.restLen[c].push(r < this.rows - 1 ? this.restM[c][r + 1].distanceTo(this.restM[c][r]) * ch.k : 0);
+      }
+    }
+    for (let c = 0; c < this.cols - 1; c++) for (let r = 0; r < this.rows; r++) this.latLen[c].push(this.restM[c][r].distanceTo(this.restM[c + 1][r]) * ch.k);
+  }
+
+  /** Rest drape position in world space, shifted slightly outward (-Z) so cape never hugs/sticks into back armor */
+  followWorld(c: number, r: number, chestPos: THREE.Vector3, chestQ: THREE.Quaternion, hm: THREE.Matrix4, out: THREE.Vector3) {
+    const rf = r / (this.rows - 1);
+    out.copy(this.restOff[c][r]);
+    // Gentle outward hang clearance away from back armor & back-mounted sword
+    out.z -= 0.014 + 0.032 * rf;
+    return out.applyQuaternion(chestQ).add(chestPos).multiplyScalar(this.ch.k).applyMatrix4(hm);
+  }
+
+  step(dt: number, speed: number, turnRate: number, chestPos: THREE.Vector3, chestQ: THREE.Quaternion, chestWQ: THREE.Quaternion, hm: THREE.Matrix4) {
+    const hInv = hm.clone().invert(); const k = this.ch.k;
+    const f = new V3();
+    if (!this.init) {
+      for (let c = 0; c < this.cols; c++) for (let r = 0; r < this.rows; r++) { this.followWorld(c, r, chestPos, chestQ, hm, this.P[c][r]); this.Pp[c][r].copy(this.P[c][r]); }
+      this.init = true;
+    }
+
+    // Sample world-space body & leg capsule joints once for real cloth-vs-armor/leg collision!
+    const B = this.ch.bones;
+    const cp = this.capPts;
+    B.Hips.getWorldPosition(cp.hips);
+    B.Spine.getWorldPosition(cp.spine);
+    B.ThighL.getWorldPosition(cp.tl); B.ShinL.getWorldPosition(cp.sl); B.FootL.getWorldPosition(cp.fl);
+    B.ThighR.getWorldPosition(cp.tr); B.ShinR.getWorldPosition(cp.sr); B.FootR.getWorldPosition(cp.fr);
+    // Character world backward direction (-Z of holder)
+    cp.back.set(0, 0, -1).transformDirection(hm).normalize();
+
+    const sub = 3, h = Math.min(dt, 1 / 30) / sub; this.t += dt;
+    const flare = clamp(speed / 4.2, 0, 1);
+    const invChestQ = chestQ.clone().invert();
+    const rPelvis = 0.165 * k, rThigh = 0.125 * k, rShin = 0.105 * k;
+
+    for (let s = 0; s < sub; s++) {
+      // Row 0 pinned cleanly at shoulder clasp (just behind armor)
+      for (let c = 0; c < this.cols; c++) this.followWorld(c, 0, chestPos, chestQ, hm, this.P[c][0]);
+
+      for (let c = 0; c < this.cols; c++) for (let r = 1; r < this.rows; r++) {
+        const p = this.P[c][r], pp = this.Pp[c][r];
+        const vx = p.x - pp.x, vy = p.y - pp.y, vz = p.z - pp.z;
+        pp.copy(p);
+        const rf = r / (this.rows - 1);
+        const sideN = (c / (this.cols - 1) - 0.5) * 2; // -1..+1
+        const wave = (Math.sin(this.t * 2.1 + c * 0.95 + r * 0.8) * 0.6 + Math.sin(this.t * 0.75 + r * 1.4 - c * 0.7) * 0.4);
+        const windAmp = (0.75 + 2.4 * flare) * (0.35 + 0.65 * rf);
+        this.followWorld(c, r, chestPos, chestQ, hm, f);
+        // Heavy flowing fabric: low damping loss, gentle shape memory (no gluing!), natural trailing lift
+        const damping = 0.986;
+        const gy = -9.8 * (1 - 0.42 * flare * rf);
+        const sk = 2.0 + 3.6 * (1 - rf); // soft drape guide, never glues cape to armor
+        // Trail cleanly backward along character's -Z when moving/sprinting + sway on turns
+        const trail = (0.45 + 4.2 * flare * flare) * rf;
+        const turnSway = clamp(turnRate, -4, 4) * 1.4 * rf;
+        const rightW = T.v1.set(1, 0, 0).transformDirection(hm);
+        const ax = (f.x - p.x) * sk + cp.back.x * (trail + wave * windAmp) + rightW.x * (turnSway + wave * 0.45 * sideN * windAmp);
+        const ay = gy + (f.y - p.y) * sk * 0.25;
+        const az = (f.z - p.z) * sk + cp.back.z * (trail + wave * windAmp) + rightW.z * (turnSway + wave * 0.45 * sideN * windAmp);
+        p.x += vx * damping + ax * h * h;
+        p.y += vy * damping + ay * h * h;
+        p.z += vz * damping + az * h * h;
+      }
+
+      // Distance + collision constraints
+      for (let it = 0; it < 5; it++) {
+        for (let c = 0; c < this.cols; c++) for (let r = 1; r < this.rows; r++) {
+          const a = this.P[c][r - 1], b = this.P[c][r];
+          const d = T.v1.copy(b).sub(a); const l = d.length() || 1e-5;
+          const diff = (l - this.restLen[c][r - 1]) / l;
+          if (r - 1 === 0) b.addScaledVector(d, -diff);
+          else { a.addScaledVector(d, diff * 0.45); b.addScaledVector(d, -diff * 0.55); }
+        }
+        for (let c = 0; c < this.cols - 1; c++) for (let r = 1; r < this.rows; r++) {
+          const a = this.P[c][r], b = this.P[c + 1][r];
+          const d = T.v1.copy(b).sub(a); const l = d.length() || 1e-5;
+          const rest = this.latLen[c][r];
+          const diff = (l - rest) / l;
+          if (l > rest * 1.06 || l < rest * 0.88) { a.addScaledVector(d, diff * 0.25); b.addScaledVector(d, -diff * 0.25); }
+        }
+        // 1) Back-armor plane constraint (FIXED: strictly behind armor -Z, never inside +Z!)
+        // 2) Pelvis + Thigh + Shin capsule colliders so legs push cape smoothly backward!
+        for (let c = 0; c < this.cols; c++) for (let r = 1; r < this.rows; r++) {
+          const p = this.P[c][r];
+          const rf = r / (this.rows - 1);
+          const pm = T.v2.copy(p).applyMatrix4(hInv).divideScalar(k);
+          const loc = T.v3.copy(pm).sub(chestPos).applyQuaternion(invChestQ);
+          const lim = this.restOff[c][r].z - 0.012 - 0.016 * rf;
+          if (loc.z > lim) {
+            loc.z = lim;
+            pm.copy(loc).applyQuaternion(chestQ).add(chestPos);
+            p.copy(pm).multiplyScalar(k).applyMatrix4(hm);
+          }
+          collideCapsule(p, cp.hips, cp.spine, rPelvis, cp.back);
+          collideCapsule(p, cp.tl, cp.sl, rThigh, cp.back);
+          collideCapsule(p, cp.tr, cp.sr, rThigh, cp.back);
+          collideCapsule(p, cp.sl, cp.fl, rShin, cp.back);
+          collideCapsule(p, cp.sr, cp.fr, rShin, cp.back);
+          if (p.y < 0.04) p.y = 0.04;
+        }
+      }
+    }
+
+    // Write bone rotations (model frame)
+    const prevQ = T.q1, q = T.q2, pq = T.q3;
+    for (let c = 0; c < this.cols; c++) {
+      pq.copy(chestWQ);
+      for (let r = 0; r < this.rows; r++) {
+        const a = T.v1.copy(this.P[c][Math.min(r, this.rows - 2)]).applyMatrix4(hInv);
+        const b = T.v2.copy(this.P[c][Math.min(r + 1, this.rows - 1)]).applyMatrix4(hInv);
+        const dir = b.sub(a).normalize();
+        q.setFromUnitVectors(this.restDir[c][r], dir).multiply(this.ch.restWQ[`Cape_c${c}_r${r}`]);
+        const bone = this.bones[c][r]; bone.quaternion.copy(prevQ.copy(pq).invert().multiply(q));
+        pq.copy(q);
+      }
+    }
+  }
+}
+
+/** Retargeted Mixamo Locomotion clip sampler + smooth multi-clip blender (heavy armored timing!) */
+class LocoMixer {
+  clips: Record<string, LocoClip>;
+  weights: Record<LocoName, number>;
+  times: Record<LocoName, number>;
+  boneNames: string[];
+  private prevU = 0;
+  private stepCool = 0;
+  private wasGrounded = true;
+
+  constructor(data: { clips: Record<string, LocoClip> }) {
+    this.clips = data.clips;
+    this.weights = {} as any;
+    this.times = {} as any;
+    for (const k of LOCO_NAMES) { this.weights[k] = k === 'idle' ? 1 : 0; this.times[k] = 0; }
+    const first = this.clips.idle || Object.values(this.clips)[0];
+    this.boneNames = first ? Object.keys(first.rot) : [];
+  }
+
+  private sampleClip(c: LocoClip, t: number, bone: string, outQ: THREE.Quaternion) {
+    const times = c.times, rot = c.rot[bone];
+    const n = times.length;
+    if (!rot || n === 0) { outQ.identity(); return; }
+    let tt = t;
+    if (c.loop && c.dur > 0) tt = ((t % c.dur) + c.dur) % c.dur;
+    else tt = clamp(t, 0, c.dur);
+    let lo = 0, hi = n - 1;
+    if (tt <= times[0]) { outQ.set(rot[0], rot[1], rot[2], rot[3]); return; }
+    if (tt >= times[hi]) { outQ.set(rot[hi*4], rot[hi*4+1], rot[hi*4+2], rot[hi*4+3]); return; }
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (times[m] <= tt) lo = m; else hi = m; }
+    const a = (tt - times[lo]) / Math.max(1e-6, times[hi] - times[lo]);
+    outQ.set(rot[lo*4], rot[lo*4+1], rot[lo*4+2], rot[lo*4+3]);
+    T.q4.set(rot[hi*4], rot[hi*4+1], rot[hi*4+2], rot[hi*4+3]);
+    outQ.slerp(T.q4, a);
+  }
+
+  private sampleHips(c: LocoClip, t: number, outV: THREE.Vector3) {
+    const times = c.times, h = c.hipsOff;
+    const n = times.length;
+    if (!h || n === 0) { outV.set(0, 0, 0); return; }
+    let tt = t;
+    if (c.loop && c.dur > 0) tt = ((t % c.dur) + c.dur) % c.dur;
+    else tt = clamp(t, 0, c.dur);
+    let lo = 0, hi = n - 1;
+    if (tt <= times[0]) { outV.set(h[0], h[1], h[2]); return; }
+    if (tt >= times[hi]) { outV.set(h[hi*3], h[hi*3+1], h[hi*3+2]); return; }
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (times[m] <= tt) lo = m; else hi = m; }
+    const a = (tt - times[lo]) / Math.max(1e-6, times[hi] - times[lo]);
+    outV.set(
+      lerp(h[lo*3], h[hi*3], a),
+      lerp(h[lo*3+1], h[hi*3+1], a),
+      lerp(h[lo*3+2], h[hi*3+2], a),
+    );
+  }
+
+  step(p: PoseIn, bones: Record<string, THREE.Bone>, hipsOut: THREE.Vector3, onStep: ((foot: 'L' | 'R', power: number) => void) | null) {
+    const dt = p.dt;
+    this.stepCool = Math.max(0, this.stepCool - dt);
+
+    // Jump trigger
+    if (!p.grounded && this.wasGrounded) this.times.jump = 0.08;
+    this.wasGrounded = p.grounded;
+
+    // Determine target weights from character-local velocity (x = left, z = forward)
+    const sp = p.speed;
+    const moving = p.grounded && sp > 0.18;
+    const runK = sstep(1.9, 3.2, sp);
+    const sprK = sstep(3.4, 4.6, sp);
+    const moveDirLen = Math.hypot(p.vel.x, p.vel.z);
+    const fwdAmt = moveDirLen > 0.1 ? Math.abs(p.vel.z) / moveDirLen : 1;
+    const latAmt = moveDirLen > 0.1 ? p.vel.x / moveDirLen : 0; // + = left, - = right
+    const backward = p.vel.z < -0.25 && Math.abs(p.vel.z) >= Math.abs(p.vel.x) * 0.7;
+
+    const tgt: Record<LocoName, number> = {
+      idle: 0, walk: 0, run: 0, strafeLWalk: 0, strafeRWalk: 0, strafeL: 0, strafeR: 0, turnL: 0, turnR: 0, jump: 0,
+    };
+
+    if (!p.grounded) {
+      tgt.jump = 1;
+    } else if (moving) {
+      const mW = sstep(0.15, 0.75, sp);
+      tgt.idle = 1 - mW;
+      const fW = mW * fwdAmt * fwdAmt;
+      const sW = mW * (1 - fwdAmt * fwdAmt);
+      if (backward) {
+        tgt.walk = fW; // play walk in reverse for heavy tactical backpedal
+      } else {
+        tgt.walk = fW * (1 - runK);
+        tgt.run = fW * runK;
+      }
+      if (latAmt > 0) {
+        tgt.strafeLWalk = sW * (1 - runK);
+        tgt.strafeL = sW * runK;
+      } else if (latAmt < 0) {
+        tgt.strafeRWalk = sW * (1 - runK);
+        tgt.strafeR = sW * runK;
+      }
+    } else {
+      // Idle or turning in place
+      const turnAmt = clamp((Math.abs(p.turnRate) - 0.35) / 1.4, 0, 0.85);
+      tgt.idle = 1 - turnAmt;
+      if (p.turnRate > 0) tgt.turnL = turnAmt;
+      else tgt.turnR = turnAmt;
+    }
+
+    // Smooth blend weights (heavier inertia damping = 8.5)
+    let wSum = 0;
+    for (const k of LOCO_NAMES) {
+      this.weights[k] = damp(this.weights[k], tgt[k], k === 'jump' ? 12 : 8.5, dt);
+      if (this.weights[k] < 0.002) this.weights[k] = 0;
+      wSum += this.weights[k];
+    }
+    if (wSum < 1e-4) { this.weights.idle = 1; wSum = 1; }
+    for (const k of LOCO_NAMES) this.weights[k] /= wSum;
+
+    // Advance clip clocks with HEAVY ARMORED timeScales (slightly slower to convey massive iron armor weight!)
+    this.times.idle += dt * 0.85;
+    const walkRate = backward ? -clamp(0.55 + sp * 0.16, 0.55, 0.76) : clamp(0.60 + sp * 0.14, 0.62, 0.82);
+    this.times.walk += dt * walkRate;
+    const runRate = lerp(0.76, 0.96, sprK); // heavy armored run -> driving sprint
+    this.times.run += dt * runRate;
+    const stWalkRate = clamp(0.64 + sp * 0.12, 0.65, 0.82);
+    this.times.strafeLWalk += dt * stWalkRate;
+    this.times.strafeRWalk += dt * stWalkRate;
+    this.times.strafeL += dt * 0.80;
+    this.times.strafeR += dt * 0.80;
+    this.times.turnL += dt * 0.82;
+    this.times.turnR += dt * 0.82;
+    if (!p.grounded) this.times.jump = Math.min(this.clips.jump?.dur ?? 1.5, this.times.jump + dt * 0.84);
+
+    // Sync real footsteps directly to the dominant active locomotion clip's Mixamo foot-plant timestamps!
+    let dom: LocoName = 'idle', domW = 0;
+    for (const k of ['walk', 'run', 'strafeLWalk', 'strafeRWalk', 'strafeL', 'strafeR'] as const) {
+      if (this.weights[k] > domW) { domW = this.weights[k]; dom = k; }
+    }
+    if (domW > 0.35 && p.grounded && sp > 0.45 && onStep && this.clips[dom]) {
+      const c = this.clips[dom];
+      const u = ((this.times[dom] % c.dur) + c.dur) % c.dur / c.dur;
+      const crossed = (mark: number) => {
+        if (backward) return (this.prevU >= mark && u < mark) || (this.prevU < u && (this.prevU >= mark || u < mark));
+        return (this.prevU < mark && u >= mark) || (u < this.prevU && (this.prevU < mark || u >= mark));
+      };
+      const pw = 0.68 + 0.28 * runK + 0.34 * sprK;
+      if (this.stepCool <= 0) {
+        if (c.stepsL.some(crossed)) { onStep('L', pw); this.stepCool = 0.26; }
+        else if (c.stepsR.some(crossed)) { onStep('R', pw); this.stepCool = 0.26; }
+      }
+      this.prevU = u;
+    }
+
+    // Blend Hips offset and all 21 bone rotations (normalized linear quaternion blend on same hemisphere)
+    hipsOut.set(0, 0, 0);
+    const active: [LocoName, number][] = [];
+    for (const k of LOCO_NAMES) if (this.weights[k] > 0.002 && this.clips[k]) active.push([k, this.weights[k]]);
+
+    for (const [k, wt] of active) {
+      this.sampleHips(this.clips[k], this.times[k], T.v1);
+      hipsOut.addScaledVector(T.v1, wt);
+    }
+
+    for (const bn of this.boneNames) {
+      const bone = bones[san(bn)];
+      if (!bone) continue;
+      let ax = 0, ay = 0, az = 0, aw = 0;
+      let refX = 0, refY = 0, refZ = 0, refW = 1, hasRef = false;
+      for (const [k, wt] of active) {
+        this.sampleClip(this.clips[k], this.times[k], bn, T.q1);
+        if (!hasRef) { refX = T.q1.x; refY = T.q1.y; refZ = T.q1.z; refW = T.q1.w; hasRef = true; }
+        const dot = T.q1.x * refX + T.q1.y * refY + T.q1.z * refZ + T.q1.w * refW;
+        const s = dot < 0 ? -wt : wt;
+        ax += T.q1.x * s; ay += T.q1.y * s; az += T.q1.z * s; aw += T.q1.w * s;
+      }
+      const len = Math.hypot(ax, ay, az, aw) || 1;
+      bone.quaternion.set(ax / len, ay / len, az / len, aw / len);
+    }
+  }
+}
+
+export class Character {
+  holder = new THREE.Group();
+  model = new THREE.Group();
+  k: number;
+  bones: Record<string, THREE.Bone> = {};
+  restQ: Record<string, THREE.Quaternion> = {}; restP: Record<string, THREE.Vector3> = {};
+  restWQ: Record<string, THREE.Quaternion> = {}; restWP: Record<string, THREE.Vector3> = {};
+  parentName: Record<string, string | null> = {};
+  hipsParentQ = new Q4();
+  lods: THREE.SkinnedMesh[] = []; lodIndex = -1;
+  cloth: Cloth | null = null;
+  loco: LocoMixer | null = null;
+  delta: Record<string, THREE.Quaternion> = {};
+  phase = 0; gaitW = 0; time = 0;
+  spr = { pitch: 0, pitchV: 0, roll: 0, rollV: 0, hy: 0, hyV: 0, hp: 0, hpV: 0 };
+  weaponL: THREE.Object3D | null = null; weaponR: THREE.Object3D | null = null;
+  attach: Record<'L' | 'R', { q: THREE.Quaternion; p: THREE.Vector3 }> = { L: { q: new Q4(), p: new V3() }, R: { q: new Q4(), p: new V3() } };
+  woff = { L: new V3(), R: new V3(), Lv: new V3(), Rv: new V3() };
+  onStep: ((foot: 'L' | 'R', power: number) => void) | null = null;
+  chestPos = new V3(); chestQ = new Q4(); chestWQ = new Q4();
+  footW = { L: 0, R: 0 };
+  idleT = 0; twitch = { v: 0, y: 0, nextAt: 2 };
+  len: Record<string, number> = {};
+  private leftForendQ = new Q4();
+
+  constructor(scene: THREE.Object3D, meta: any, sizeMul = 1, useCloth = true, locoData?: any) {
+    this.k = K * sizeMul;
+    this.model.add(scene); this.model.scale.setScalar(this.k); this.holder.add(this.model);
+    this.holder.updateMatrixWorld(true);
+    const lodMeshes: THREE.SkinnedMesh[] = [];
+    scene.traverse((o: any) => {
+      if (o.isBone) this.bones[san(o.name)] = o;
+      if (o.isSkinnedMesh) { lodMeshes.push(o); o.frustumCulled = false; o.castShadow = true; o.receiveShadow = true; }
+    });
+    this.lods = lodMeshes.sort((a, b) => a.name.localeCompare(b.name));
+    for (const n of Object.keys(this.bones)) {
+      const b = this.bones[n];
+      this.restQ[n] = b.quaternion.clone(); this.restP[n] = b.position.clone();
+      this.restWQ[n] = b.getWorldQuaternion(new Q4()); this.restWP[n] = b.getWorldPosition(new V3()).divideScalar(this.k);
+      this.parentName[n] = b.parent && (b.parent as any).isBone ? san(b.parent.name) : null;
+    }
+    this.hipsParentQ = this.bones.Hips.parent!.getWorldQuaternion(new Q4());
+    const L = (a: string, b: string) => this.restWP[a].distanceTo(this.restWP[b]);
+    this.len = { thigh: L('ThighL', 'ShinL'), shin: L('ShinL', 'FootL'), upper: L('UpperArmL', 'ForeArmL'), fore: L('ForeArmL', 'HandL') };
+
+    // Precompute Left Hand cradling orientation for two-handed shotgun forend support
+    const dL = this.restWP.HandL.clone().sub(this.restWP.ForeArmL).normalize();
+    const wantL = new V3(-0.42, 0.36, 0.83).normalize(); // fingers wrap up & right around ribbed pump forend
+    this.leftForendQ.setFromUnitVectors(dL, wantL).multiply(this.restWQ.HandL);
+
+    if (useCloth && meta?.cape && this.bones.Cape_c0_r0) this.cloth = new Cloth(meta.cape, this);
+    if (locoData?.clips) this.loco = new LocoMixer(locoData);
+    this.setLOD(0);
+  }
+
+  /** attach weapon grip frames. w0 = weapon orientation when hand is in rest pose */
+  setupAttach(side: 'L' | 'R', w0: THREE.Quaternion, along: number, extra: THREE.Vector3, extraQ?: THREE.Quaternion) {
+    const hand = side === 'L' ? 'HandL' : 'HandR', fore = side === 'L' ? 'ForeArmL' : 'ForeArmR';
+    const H0 = this.restWQ[hand]; const inv = H0.clone().invert();
+    const q = inv.multiply(w0.clone()); if (extraQ) q.multiply(extraQ);
+    const dir = this.restWP[hand].clone().sub(this.restWP[fore]).normalize();
+    const hold = dir.multiplyScalar(along).add(extra);
+    this.attach[side].q.copy(q); this.attach[side].p.copy(hold).applyQuaternion(H0.clone().invert());
+  }
+
+  setLOD(i: number) {
+    if (i === this.lodIndex) return; this.lodIndex = i;
+    this.lods.forEach((m, j) => (m.visible = j === i));
+  }
+  setLodByDistance(d: number, bias = 1) {
+    const x = d / bias; const i = x < 10 ? 0 : x < 22 ? 1 : x < 42 ? 2 : 3;
+    this.setLOD(Math.min(i, this.lods.length - 1));
+  }
+
+  private d(name: string, x: number, y = 0, z = 0) {
+    T.q1.setFromEuler(T.e.set(x, y, z, 'YXZ'));
+    if (this.delta[name]) this.delta[name].premultiply(T.q1); else this.delta[name] = T.q1.clone();
+  }
+  private wpos(b: THREE.Object3D, out: THREE.Vector3) { return b.getWorldPosition(out).divideScalar(this.k); }
+  private aimBone(bone: THREE.Bone, child: THREE.Object3D, target: THREE.Vector3) {
+    const bp = this.wpos(bone, T.v1).clone(); const cp = this.wpos(child, T.v2);
+    const cur = cp.sub(bp).normalize(); const dst = T.v3.copy(target).sub(bp).normalize();
+    const qs = T.q1.setFromUnitVectors(cur, dst); const bq = bone.getWorldQuaternion(T.q2); const nq = qs.multiply(bq);
+    const pq = bone.parent!.getWorldQuaternion(T.q3); bone.quaternion.copy(pq.invert().multiply(nq)); bone.updateWorldMatrix(false, true);
+  }
+  private setWorldQuat(bone: THREE.Bone, q: THREE.Quaternion) {
+    const pq = bone.parent!.getWorldQuaternion(T.q3); bone.quaternion.copy(pq.invert().multiply(q)); bone.updateWorldMatrix(false, true);
+  }
+  private ik2(a: THREE.Bone, b: THREE.Bone, c: THREE.Bone, target: THREE.Vector3, pole: THREE.Vector3) {
+    const A = this.wpos(a, new V3()), B = this.wpos(b, new V3()), C = this.wpos(c, new V3());
+    const l1 = A.distanceTo(B), l2 = B.distanceTo(C);
+    const to = target.clone().sub(A); const d = to.length(); const u = to.divideScalar(d || 1);
+    const dd = clamp(d, Math.abs(l1 - l2) + 0.02, (l1 + l2) * 0.995);
+    const x = (l1 * l1 - l2 * l2 + dd * dd) / (2 * dd); const h = Math.sqrt(Math.max(l1 * l1 - x * x, 0));
+    const perp = pole.clone().addScaledVector(u, -pole.dot(u)); if (perp.lengthSq() < 1e-6) perp.set(0, 0, 1); perp.normalize();
+    const mid = A.clone().addScaledVector(u, x).addScaledVector(perp, h);
+    this.aimBone(a, b, mid);
+    this.aimBone(b, c, A.clone().addScaledVector(u, dd));
+  }
+
+  /** Apply additive world-space deltas ON TOP of the current (Mixamo or rest) bone rotations */
+  private applyAdditiveDeltas() {
+    for (const n in this.delta) {
+      const bone = this.bones[n];
+      if (!bone) continue;
+      bone.updateWorldMatrix(true, false);
+      const curWQ = bone.getWorldQuaternion(T.q2);
+      const tgtWQ = T.q3.copy(this.delta[n]).multiply(curWQ);
+      const parWQ = bone.parent!.getWorldQuaternion(T.q4);
+      bone.quaternion.copy(parWQ.invert().multiply(tgtWQ));
+      bone.updateWorldMatrix(false, true);
+    }
+    this.delta = {};
+  }
+
+  private placeHand(side: 'L' | 'R', spec: HandSpec, weapon: THREE.Object3D | null) {
+    const up = this.bones['UpperArm' + side], fa = this.bones['ForeArm' + side], hd = this.bones['Hand' + side];
+    const e = sstep(0, 1, spec.hold);
+    const holPos = spec.hOff.clone().applyQuaternion(this.chestQ).add(this.chestPos);
+    const holQ = this.chestQ.clone().multiply(spec.hQ);
+
+    if (e < 0.005) {
+      // Weapon holstered (e.g. sword on the back!): keep 100% Mixamo arm animation untouched!
+      if (weapon) { weapon.position.copy(holPos); weapon.quaternion.copy(holQ); }
+      return;
+    }
+
+    // Capture current Mixamo animated arm pose so partial equip transitions blend smoothly from Mixamo -> IK
+    const mixUpQ = up.quaternion.clone(), mixFaQ = fa.quaternion.clone(), mixHdQ = hd.quaternion.clone();
+    const sh = this.wpos(up, new V3());
+    const at = this.attach[side];
+    const holdPos = spec.off.clone().applyQuaternion(this.chestQ).add(sh).add(this.woff[side]);
+    const holdQ = this.chestQ.clone().multiply(spec.q);
+    const wantPos = holPos.clone().lerp(holdPos, e);
+    const wantQ = holQ.clone().slerp(holdQ, e);
+    const handQ = wantQ.clone().multiply(at.q.clone().invert());
+    const hTarget = wantPos.clone().sub(at.p.clone().applyQuaternion(handQ));
+    const reach = (this.len.upper + this.len.fore) * 0.985;
+    const rel = hTarget.clone().sub(sh); if (rel.length() > reach) hTarget.copy(sh).addScaledVector(rel.setLength(reach), 1);
+
+    const pole = side === 'R'
+      ? new V3(-0.62, -0.72, -0.35).normalize() // natural right shooting elbow tucked out-down-back
+      : new V3(0.7, -0.55, -0.7).normalize();
+    this.ik2(up, fa, hd, hTarget, pole);
+    this.setWorldQuat(hd, handQ);
+
+    if (e < 0.995) {
+      up.quaternion.copy(mixUpQ).slerp(up.quaternion, e);
+      fa.quaternion.copy(mixFaQ).slerp(fa.quaternion, e);
+      hd.quaternion.copy(mixHdQ).slerp(hd.quaternion, e);
+      up.updateWorldMatrix(false, true);
+    }
+
+    if (weapon) {
+      const hq = hd.getWorldQuaternion(new Q4());
+      const hp = this.wpos(hd, new V3()).add(at.p.clone().applyQuaternion(hq));
+      const wq = hq.clone().multiply(at.q);
+      const t = sstep(0.75, 1, e);
+      weapon.position.copy(wantPos.lerp(hp, t));
+      weapon.quaternion.copy(wantQ.slerp(wq, t));
+    }
+  }
+
+  /** Lock Left Hand cleanly underneath the shotgun's ribbed forend ("apoio da arma") for two-handed grip! */
+  private placeLeftForend(weight: number, forendLocal: THREE.Vector3) {
+    if (!this.weaponR || weight < 0.01) return;
+    const up = this.bones.UpperArmL, fa = this.bones.ForeArmL, hd = this.bones.HandL;
+    const mixUpQ = up.quaternion.clone(), mixFaQ = fa.quaternion.clone(), mixHdQ = hd.quaternion.clone();
+
+    const sh = this.wpos(up, new V3());
+    // Exact forend support target in model space from the live positioned shotgun!
+    const forendPos = forendLocal.clone().applyQuaternion(this.weaponR.quaternion).add(this.weaponR.position);
+    // Offset slightly back along palm so the wrist sits behind the palm cradling the forend
+    const targetHandQ = this.weaponR.quaternion.clone().multiply(this.leftForendQ);
+    const palmOff = new V3(0, -0.024, -0.022).applyQuaternion(this.weaponR.quaternion);
+    const hTarget = forendPos.add(palmOff);
+    const reach = (this.len.upper + this.len.fore) * 0.985;
+    const rel = hTarget.clone().sub(sh); if (rel.length() > reach) hTarget.copy(sh).addScaledVector(rel.setLength(reach), 1);
+
+    // Natural support-arm elbow hanging down and slightly outward
+    const pole = new V3(0.45, -0.82, -0.25).normalize();
+    this.ik2(up, fa, hd, hTarget, pole);
+    this.setWorldQuat(hd, targetHandQ);
+
+    if (weight < 0.995) {
+      up.quaternion.copy(mixUpQ).slerp(up.quaternion, weight);
+      fa.quaternion.copy(mixFaQ).slerp(fa.quaternion, weight);
+      hd.quaternion.copy(mixHdQ).slerp(hd.quaternion, weight);
+      up.updateWorldMatrix(false, true);
+    }
+  }
+
+  update(p: PoseIn) {
+    const dt = p.dt; this.time += dt;
+    const hp = this.holder.position.clone(), hq = this.holder.quaternion.clone();
+    this.holder.position.set(0, 0, 0); this.holder.quaternion.identity();
+    for (const n in this.bones) { if (n.startsWith('Cape')) continue; this.bones[n].quaternion.copy(this.restQ[n]); this.bones[n].position.copy(this.restP[n]); }
+    const sp = p.speed;
+    const gTarget = p.grounded ? sstep(0.15, 0.9, sp) : 0;
+    this.gaitW = damp(this.gaitW, gTarget, 9, dt);
+    const run = sstep(1.9, 3.2, sp), spr = sstep(3.4, 4.6, sp);
+
+    // Secondary heavy armor inertia springs
+    const S = this.spr; const ax = p.accel;
+    const tgtPitch = clamp(ax.z * 0.022, -0.16, 0.16) * -1, tgtRoll = clamp(ax.x * 0.016, -0.12, 0.12) * -1;
+    const kk = 42, cc = 8.8;
+    S.pitchV += ((tgtPitch - S.pitch) * kk - S.pitchV * cc) * dt; S.pitch += S.pitchV * dt;
+    S.rollV += ((tgtRoll - S.roll) * kk - S.rollV * cc) * dt; S.roll += S.rollV * dt;
+    this.idleT += dt;
+    if (this.idleT > this.twitch.nextAt) { this.twitch.v = (Math.random() - 0.5) * 3.5; this.twitch.nextAt = this.idleT + 3 + Math.random() * 5; }
+    S.hyV += ((0 - S.hy) * 110 - S.hyV * 11) * dt + this.twitch.v * dt * 16; this.twitch.v *= 0.8; S.hy += S.hyV * dt;
+
+    if (this.loco) {
+      // ---------- REAL MIXAMO LOCOMOTION PACK ----------
+      if (sp > 0.15 && p.grounded) this.phase = (this.phase + dt * clamp(0.75 + sp * 0.22, 0.75, 1.85)) % 1;
+      const hipsOff = new V3();
+      this.loco.step(p, this.bones, hipsOff, this.onStep);
+      const drop = p.crouch + p.landT * 0.10 + p.dodge * 0.10;
+      hipsOff.y -= drop;
+      const hips = this.bones.Hips;
+      hips.position.copy(this.restP.Hips).add(hipsOff.applyQuaternion(this.hipsParentQ.clone().invert()).multiplyScalar(0.01));
+      this.holder.updateMatrixWorld(true);
+
+      // Subtle additive upper-body aim, recoil, lean, dodge & armor inertia layered cleanly on Mixamo torso!
+      const extraLean = p.lean + p.dodge * 0.35 + p.landT * 0.16;
+      if (Math.abs(extraLean) > 1e-4 || Math.abs(p.hipsYaw) > 1e-4) this.d('Hips', extraLean * 0.35, p.hipsYaw, S.roll * 0.35);
+      this.d('Spine', extraLean * 0.3 + p.chestPitch * 0.35 + S.pitch * 0.35, p.chestYaw * 0.4, S.roll * 0.35);
+      this.d('Chest', extraLean * 0.35 + p.chestPitch * 0.65 + S.pitch * 0.5, p.chestYaw * 0.6, S.roll * 0.45);
+      const tot = extraLean + p.chestPitch + S.pitch;
+      this.d('Neck', -tot * 0.35, S.hy * 0.35 - p.chestYaw * 0.15, 0);
+      this.d('Head', -tot * 0.4, S.hy * 0.5 - p.chestYaw * 0.2, 0);
+      this.applyAdditiveDeltas();
+      this.holder.updateMatrixWorld(true);
+    } else {
+      // Fallback procedural gait if locomotion.json is unavailable
+      const span = clamp(0.2 + 0.05 * sp, 0.2, 0.46), stanceF = lerp(0.62, 0.45, clamp((sp - 1.6) / 3.4, 0, 1));
+      const prevPh = this.phase;
+      if (sp > 0.12 && p.grounded) this.phase = (this.phase + (sp * stanceF) / (span * this.k) * dt) % 1;
+      if (sp > 0.5 && p.grounded && this.onStep) {
+        const pw = 0.6 + 0.3 * run + 0.35 * spr;
+        if (this.phase < prevPh) this.onStep('L', pw);
+        else if (prevPh < 0.5 && this.phase >= 0.5) this.onStep('R', pw);
+      }
+      this.holder.updateMatrixWorld(true);
+    }
+
+    // ---------- torso frame / arms / weapons ----------
+    this.wpos(this.bones.Chest, this.chestPos);
+    this.bones.Chest.getWorldQuaternion(this.chestWQ);
+    this.chestQ.copy(this.chestWQ).multiply(this.restWQ.Chest.clone().invert());
+
+    // Weapon inertia springs (chest-frame, heavy lag)
+    for (const side of ['L', 'R'] as const) {
+      const o = this.woff[side], v = this.woff[side === 'L' ? 'Lv' : 'Rv'];
+      const tgt = T.v1.set(-ax.x * 0.003 - p.turnRate * 0.008 * (side === 'L' ? 1 : -1), -ax.y * 0.002, -ax.z * 0.004);
+      v.x += ((tgt.x - o.x) * 70 - v.x * 9) * dt; v.y += ((tgt.y - o.y) * 70 - v.y * 9) * dt; v.z += ((tgt.z - o.z) * 70 - v.z * 9) * dt;
+      o.addScaledVector(v, dt);
+    }
+
+    // Place Right Hand + Shotgun first so Left Hand can lock onto the Shotgun's forend ("apoio")!
+    this.placeHand('R', p.right, this.weaponR);
+    this.placeHand('L', p.left, this.weaponL);
+    if (p.twoHandGun && p.twoHandGun > 0.01 && p.forendLocal && p.left.hold < 0.05) {
+      this.placeLeftForend(p.twoHandGun, p.forendLocal);
+    }
+
+    // Restore holder world transform, run fixed non-sticking cape physics + capsule collisions!
+    this.holder.position.copy(hp); this.holder.quaternion.copy(hq); this.holder.updateMatrix();
+    this.holder.updateMatrixWorld(true);
+    if (this.cloth) this.cloth.step(dt, sp, p.turnRate, this.chestPos, this.chestQ, this.chestWQ, this.holder.matrix);
+    this.holder.updateMatrixWorld(true);
+  }
+}

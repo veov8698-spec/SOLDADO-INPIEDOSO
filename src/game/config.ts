@@ -1,0 +1,86 @@
+// Global tunables + live (user adjustable) settings
+export const K = 2.15; // model frame units (soldier = 1.093) -> meters (~2.35 m tall)
+export const SWORD_SCALE = 0.62;
+export const SHOTGUN_SCALE = 0.8;
+export const ROOM = { half: 30, height: 20 };
+
+export const OBSTACLES = [
+  { x: 11, z: -7, hx: 2.4, hz: 2.4, h: 1.5 },
+  { x: -15, z: 9, hx: 1.2, hz: 1.2, h: 20 },
+  { x: 17, z: 15, hx: 3.2, hz: 0.7, h: 2.4 },
+  { x: -9, z: -17, hx: 1.8, hz: 1.8, h: 1.1 },
+  { x: -22, z: -6, hx: 0.9, hz: 4.0, h: 3.0 },
+];
+
+export type QualityPreset = 'low' | 'medium' | 'high' | 'ultra';
+
+export interface QualitySpec {
+  label: string;
+  dprMax: number;
+  renderScale: number;
+  samples: number;
+  shadowSize: number;
+  aoScale: number;
+  aoSamples: number;
+  lodBias: number;
+  enemyLodBias: number;
+  maxTex: number;
+  ao: boolean;
+  bloom: boolean;
+  shadows: boolean;
+}
+
+export const QUALITY_PRESETS: Record<QualityPreset, QualitySpec> = {
+  low: {
+    label: 'Desempenho', dprMax: 1.0, renderScale: 0.8, samples: 0, shadowSize: 1024,
+    aoScale: 0.5, aoSamples: 4, lodBias: 0.55, enemyLodBias: 0.35, maxTex: 1024,
+    ao: false, bloom: false, shadows: true,
+  },
+  medium: {
+    label: 'Equilibrada', dprMax: 1.0, renderScale: 0.92, samples: 0, shadowSize: 1024,
+    aoScale: 0.5, aoSamples: 6, lodBias: 0.78, enemyLodBias: 0.42, maxTex: 1024,
+    ao: true, bloom: true, shadows: true,
+  },
+  high: {
+    label: 'Alta', dprMax: 1.25, renderScale: 1.0, samples: 2, shadowSize: 2048,
+    aoScale: 0.5, aoSamples: 8, lodBias: 1.0, enemyLodBias: 0.52, maxTex: 2048,
+    ao: true, bloom: true, shadows: true,
+  },
+  ultra: {
+    label: 'Ultra', dprMax: 1.5, renderScale: 1.0, samples: 4, shadowSize: 2048,
+    aoScale: 1.0, aoSamples: 12, lodBias: 1.2, enemyLodBias: 0.65, maxTex: 2048,
+    ao: true, bloom: true, shadows: true,
+  },
+};
+
+export const SETTINGS = {
+  quality: 'high' as QualityPreset,
+  autoOptimize: true,
+  sensitivity: 1.0,
+  motionBlur: 0.8,
+  fovEffect: 1.0,
+  shake: 1.0,
+  volume: 0.8,
+  ao: true,
+  bloom: true,
+  shadows: true,
+  invertY: false,
+};
+export type Settings = typeof SETTINGS;
+
+export function applyQualityDefaults(q: QualityPreset) {
+  const spec = QUALITY_PRESETS[q];
+  SETTINGS.quality = q;
+  SETTINGS.ao = spec.ao;
+  SETTINGS.bloom = spec.bloom;
+  SETTINGS.shadows = spec.shadows;
+}
+
+export const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x));
+export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+export const sstep = (a: number, b: number, x: number) => {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+export const damp = (a: number, b: number, lambda: number, dt: number) => lerp(a, b, 1 - Math.exp(-lambda * dt));
+export const asset = (p: string) => new URL(p, document.baseURI).href;
