@@ -121,18 +121,21 @@ const BLOOD_WATER_SHADER = {
       vec3 N = normalize(vec3(-grad.x * 0.35, 1.0, -grad.y * 0.35));
       float fres = 0.24 + 0.58 * pow(1.0 - max(dot(N, V), 0.04), 2.5);
 
-      // Thick dark crimson fluid body + subtle organic current swirls
-      float flow = 0.5 + 0.5 * sin(wp.x * 0.85 - uTime * 0.9 + sin(wp.y * 1.9 + uTime * 0.4) * 1.2);
-      vec3 bloodBase = mix(vec3(0.042, 0.005, 0.006), vec3(0.105, 0.016, 0.014), flow * 0.65);
-      // Warm moon-tint edge sheen without harsh point sparkle
-      vec3 col = mix(bloodBase, refl * vec3(0.86, 0.72, 0.70) + bloodBase * 0.35, fres);
-      col += vec3(0.05, 0.012, 0.01) * smoothstep(0.35, 0.95, wA * 0.5 + 0.5);
+      // Thick dark venous crimson fluid + subtle viscous organic currents
+      float flow = 0.5 + 0.5 * sin(wp.x * 0.75 - uTime * 0.85 + sin(wp.y * 2.1 + uTime * 0.35) * 1.3);
+      float clot = smoothstep(0.45, 0.92, sin(wp.x * 1.4 - uTime * 0.55 + wp.y * 1.9) * 0.5 + 0.5);
+      vec3 bloodBase = mix(vec3(0.032, 0.004, 0.005), vec3(0.115, 0.014, 0.013), flow * 0.65 + clot * 0.35);
+      // Natural liquid reflection + subtle crimson subsurface scattering near banks
+      vec3 col = mix(bloodBase, refl * vec3(0.84, 0.68, 0.66) + bloodBase * 0.42, fres);
+      col += vec3(0.048, 0.010, 0.008) * smoothstep(0.30, 0.95, wA * 0.5 + 0.5);
 
-      // Organic tapered stream banks (dissolves smoothly over stone, zero hard rectangle cut!)
-      float bankNoise = sin(wp.x * 1.15) * 0.075 + sin(wp.x * 2.9 + 1.4) * 0.04;
+      // Tapered wet-stone edges so blood naturally seeps into cavern rocks
+      float bankNoise = sin(wp.x * 1.15) * 0.08 + sin(wp.x * 2.9 + 1.4) * 0.045;
       float margin = 0.5 - abs(vPlaneUv.y - 0.5);
-      float edgeAlpha = smoothstep(0.02, 0.24 + bankNoise, margin);
-      gl_FragColor = vec4(col, edgeAlpha * 0.94);
+      float shallowGlow = (1.0 - smoothstep(0.05, 0.34, margin)) * vec3(0.045, 0.006, 0.006).r;
+      col.r += shallowGlow * 0.45;
+      float edgeAlpha = smoothstep(0.02, 0.25 + bankNoise, margin);
+      gl_FragColor = vec4(col, edgeAlpha * 0.95);
     }`,
 };
 
@@ -254,23 +257,97 @@ export class Studio {
     { const p = floorGeo.attributes.position as THREE.BufferAttribute; for (let i = 0; i < p.count; i++) { const x = p.getX(i), z = p.getZ(i); p.setY(i, Math.max(0, (Math.sin(x * 0.7) * Math.sin(z * 0.63) + Math.sin(x * 1.9 + z * 1.3) * 0.4)) * 0.035 * (Math.abs(z) > 6 ? 1 : 0.2)); } floorGeo.computeVertexNormals(); }
     const floor = new THREE.Mesh(floorGeo, floorMat); floor.receiveShadow = true; this.group.add(floor);
 
-    // ---------- ALTAR UNDER CREATURE (same realistic floor PBR stone!) ----------
+    // ---------- DETAILED TEMPLE ALTAR & CARVED STONE STAIRCASE UNDER CREATURE (same realistic floor PBR!) ----------
     {
       const A = CREATURE_ALTAR;
-      const step1 = new THREE.Mesh(new THREE.BoxGeometry((A.rx + A.step) * 2, A.h * 0.5, (A.rz + A.step) * 2, 10, 2, 10), floorMat);
-      step1.position.set(A.x, A.h * 0.25, A.z); step1.castShadow = true; step1.receiveShadow = true; this.group.add(step1);
-      const topAltar = new THREE.Mesh(new THREE.BoxGeometry(A.rx * 2, A.h * 0.5, A.rz * 2, 10, 2, 10), floorMat);
-      topAltar.position.set(A.x, A.h * 0.75, A.z); topAltar.castShadow = true; topAltar.receiveShadow = true; this.group.add(topAltar);
-      // subtle dark dried blood stain along front altar step edges
-      const stainMat = new THREE.MeshStandardMaterial({ color: 0x260809, roughness: 0.42, metalness: 0.04, transparent: true, opacity: 0.72, depthWrite: false });
-      const stain = new THREE.Mesh(new THREE.PlaneGeometry(A.rx * 1.4, A.rz * 1.4), stainMat);
-      stain.rotation.x = -Math.PI / 2; stain.position.set(A.x, A.h + 0.008, A.z - 0.4); stain.receiveShadow = true; this.group.add(stain);
+      const stepH = A.h / A.steps;
+      // 4 stepped terraced tiers matching exact groundHeightAt(x, z)
+      for (let s = A.steps - 1; s >= 0; s--) {
+        const pad = s * A.step;
+        const yBot = (A.steps - 1 - s) * stepH;
+        const tier = new THREE.Mesh(
+          new THREE.BoxGeometry((A.rx + pad) * 2, stepH, (A.rz + pad) * 2, 12, 2, 12),
+          floorMat,
+        );
+        tier.position.set(A.x, yBot + stepH * 0.5, A.z);
+        tier.castShadow = true; tier.receiveShadow = true;
+        this.group.add(tier);
+
+        // Chiseled edge trim molding on each step perimeter
+        const trim = new THREE.Mesh(
+          new THREE.BoxGeometry((A.rx + pad) * 2 + 0.14, 0.055, (A.rz + pad) * 2 + 0.14),
+          floorMat,
+        );
+        trim.position.set(A.x, yBot + stepH - 0.025, A.z);
+        trim.receiveShadow = true;
+        this.group.add(trim);
+      }
+
+      // Detailed front ritual staircase slabs + flanking stepped stone balustrades facing the arena
+      const stairFrontZ = A.z - A.rz;
+      const slabGeo = new THREE.BoxGeometry(1.18, stepH * 0.34, A.step + 0.16);
+      for (let s = 1; s < A.steps; s++) {
+        const yStep = (A.steps - s) * stepH;
+        const zStep = stairFrontZ - (s - 0.5) * A.step;
+        for (let k = -3; k <= 3; k++) {
+          const sx = A.x + k * 1.24 + (hash2(s, k + 9, 44) - 0.5) * 0.04;
+          const slab = new THREE.Mesh(slabGeo, floorMat);
+          slab.position.set(sx, yStep - 0.02 + (hash2(s, k + 4, 44) - 0.5) * 0.012, zStep);
+          slab.rotation.y = (hash2(s, k + 2, 44) - 0.5) * 0.03;
+          slab.castShadow = true; slab.receiveShadow = true;
+          this.group.add(slab);
+        }
+      }
+      // Flanking altar side plinths & corner stone pedestals
+      for (const sx of [-1, 1]) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.68, A.h * 0.92, A.step * 3.4), floorMat);
+        rail.position.set(A.x + sx * (A.rx - 0.15), A.h * 0.46, stairFrontZ - A.step * 1.45);
+        rail.castShadow = true; rail.receiveShadow = true;
+        this.group.add(rail);
+        for (const sz of [-1, 1]) {
+          const cornerP = new THREE.Mesh(new THREE.BoxGeometry(0.88, 1.35, 0.88), floorMat);
+          cornerP.position.set(A.x + sx * (A.rx - 0.45), A.h + 0.62, A.z + sz * (A.rz - 0.45));
+          cornerP.castShadow = true; cornerP.receiveShadow = true;
+          this.group.add(cornerP);
+          const capP = new THREE.Mesh(new THREE.BoxGeometry(1.04, 0.20, 1.04), floorMat);
+          capP.position.set(A.x + sx * (A.rx - 0.45), A.h + 1.32, A.z + sz * (A.rz - 0.45));
+          capP.rotation.y = sx * sz * 0.08;
+          capP.castShadow = true; capP.receiveShadow = true;
+          this.group.add(capP);
+        }
+      }
+
+      // Dark blood pooling atop the altar & cascading down the front stairs onto the cavern floor
+      const bloodAltMat = new THREE.MeshPhysicalMaterial({
+        color: new THREE.Color(0x280607), roughness: 0.25, metalness: 0.08, clearcoat: 0.72, clearcoatRoughness: 0.24,
+        transparent: true, opacity: 0.82, depthWrite: false, envMapIntensity: 0.85,
+      });
+      const topPool = new THREE.Mesh(new THREE.CircleGeometry(3.6, 24), bloodAltMat);
+      topPool.rotation.x = -Math.PI / 2; topPool.scale.set(1.25, 1.05, 1);
+      topPool.position.set(A.x, A.h + 0.009, A.z - 0.5); topPool.receiveShadow = true;
+      this.group.add(topPool);
+      // Cascading blood ribbons down the 4 front stairs
+      for (const bx of [-1.4, -0.25, 1.15]) {
+        for (let s = 0; s < A.steps; s++) {
+          const yStep = (A.steps - s) * stepH;
+          const zStep = stairFrontZ - s * A.step;
+          const runT = new THREE.Mesh(new THREE.PlaneGeometry(0.75 + Math.abs(bx) * 0.15, A.step + 0.2), bloodAltMat);
+          runT.rotation.x = -Math.PI / 2; runT.position.set(A.x + bx, yStep + 0.01, zStep - A.step * 0.45);
+          this.group.add(runT);
+        }
+      }
     }
 
-    // ---------- REALISTIC REFLECTIVE BLOOD STREAM (planar Reflector + organic soft banks + zero firefly sparkles!) ----------
-    const wGeo = new THREE.PlaneGeometry(H * 2, 7.2, 96, 10); wGeo.rotateX(-Math.PI / 2);
+    // ---------- REALISTIC REFLECTIVE BLOOD STREAM (wet mud bed + planar Reflector + tapered banks!) ----------
+    const wGeo = new THREE.PlaneGeometry(H * 2, 7.4, 96, 10); wGeo.rotateX(-Math.PI / 2);
     const streamCenterZ = (x: number) => Math.sin(x * 0.17) * 2.6 + Math.sin(x * 0.07 + 1.3) * 3;
     { const p = wGeo.attributes.position as THREE.BufferAttribute; for (let i = 0; i < p.count; i++) { const x = p.getX(i), z = p.getZ(i); const cz = streamCenterZ(x); const wd = 0.66 + 0.36 * Math.sin(x * 0.23 + 0.7); p.setXYZ(i, x, 0, cz + z * wd - 0.5); } wGeo.computeVertexNormals(); }
+    // Dark wet stone/mud stream bed underneath so banks & shallows look drenched & organic
+    const bedMat = mkPBR('wet_mud', 10, 2, 0.46, 0.85, 0x2a1412, 0.55);
+    bedMat.transparent = true; bedMat.opacity = 0.88;
+    const waterBed = new THREE.Mesh(wGeo.clone(), bedMat);
+    waterBed.position.y = 0.011; waterBed.scale.set(1, 1, 1.12); waterBed.receiveShadow = true;
+    this.group.add(waterBed);
     const wn = waterNormal(); wn.repeat.set(9, 1.4);
     this.waterReflector = new Reflector(wGeo, {
       color: 0x3b1214,
@@ -282,7 +359,7 @@ export class Studio {
     const wrMat = this.waterReflector.material as THREE.ShaderMaterial;
     wrMat.transparent = true;
     wrMat.depthWrite = false;
-    this.waterReflector.position.y = 0.025;
+    this.waterReflector.position.y = 0.026;
     this.waterReflector.renderOrder = 2;
     this.group.add(this.waterReflector);
 
@@ -586,10 +663,17 @@ export class Studio {
     this.key.castShadow = true; this.key.shadow.mapSize.set(shadowSize, shadowSize);
     this.key.shadow.bias = -0.0003; this.key.shadow.normalBias = 0.04; this.key.shadow.camera.near = 8; this.key.shadow.camera.far = 42; this.key.shadow.radius = 5;
     this.key.position.copy(this.sky); scene.add(this.key, this.key.target);
-    // Natural muted red glow filtering down along the jagged ceiling chasm edges (restrained saturation!)
-    this.holeRedLight = new THREE.SpotLight(0xa3433b, 145, 38, 0.72, 0.95, 1.4);
-    this.holeRedLight.position.set(this.sky.x + 1.2, HH + 2.5, this.sky.z + 1.0);
-    this.holeRedLight.target.position.set(this.sky.x * 0.4, 2.0, this.sky.z * 0.4);
+    // Real crimson atmospheric skylight beam pouring obliquely from the jagged roof chasm & lighting up part of the cavern!
+    this.holeRedLight = new THREE.SpotLight(0xb8352c, 340, 56, 0.56, 0.84, 1.35);
+    this.holeRedLight.position.set(this.sky.x, HH + 1.6, this.sky.z);
+    this.holeRedLight.target.position.set(-1.2, 0.4, 2.6);
+    this.holeRedLight.castShadow = redShadows;
+    if (redShadows) {
+      const hrs = Math.max(512, Math.round(shadowSize / 2));
+      this.holeRedLight.shadow.mapSize.set(hrs, hrs);
+      this.holeRedLight.shadow.bias = -0.0004; this.holeRedLight.shadow.normalBias = 0.05;
+      this.holeRedLight.shadow.camera.near = 4; this.holeRedLight.shadow.camera.far = 48; this.holeRedLight.shadow.radius = 5;
+    }
     scene.add(this.holeRedLight, this.holeRedLight.target);
     // subdued warm torch-ember spot
     this.redKey = new THREE.SpotLight(0xc9683c, 64, 46, 0.82, 0.94, 1.5);
@@ -620,7 +704,25 @@ export class Studio {
       vertexShader: 'varying vec2 vUv; varying vec3 vN; varying vec3 vV; varying vec3 vP; void main(){ vUv = uv; vP = position; vN = normalize(normalMatrix * normal); vec4 mv = modelViewMatrix * vec4(position, 1.0); vV = normalize(-mv.xyz); gl_Position = projectionMatrix * mv; }',
       fragmentShader: 'varying vec2 vUv; varying vec3 vN; varying vec3 vV; varying vec3 vP; uniform float uT; void main(){ float f = pow(abs(dot(normalize(vN), normalize(vV))), 1.4); float beams = 0.65 + 0.35 * sin(atan(vP.z, vP.x) * 8.0 + uT * 0.22) * sin(atan(vP.z, vP.x) * 4.0 - uT * 0.11); float a = f * pow(1.0 - vUv.y, 1.4) * 0.048 * beams * (0.85 + 0.15 * sin(uT * 0.6 + vUv.y * 5.0)); vec3 col = mix(vec3(0.76, 0.78, 0.84), vec3(0.66, 0.30, 0.28), smoothstep(0.15, 0.85, vUv.y)); gl_FragColor = vec4(col * a, a); }',
     });
-    const cone = new THREE.Mesh(new THREE.ConeGeometry(7.2, 17, 40, 1, true), shaftMat); cone.frustumCulled = false; this.shafts.push(cone); this.fxGroup.add(cone);
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(6.4, 17, 40, 1, true), shaftMat); cone.frustumCulled = false; this.shafts.push(cone); this.fxGroup.add(cone);
+
+    // Wide realistic crimson volumetric god-ray beam descending from the ceiling chasm to bathe part of the cavern floor & blood stream!
+    const redShaftMat = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false,
+      uniforms: { uT: { value: 0 } },
+      vertexShader: 'varying vec2 vUv; varying vec3 vN; varying vec3 vV; varying vec3 vP; void main(){ vUv = uv; vP = position; vN = normalize(normalMatrix * normal); vec4 mv = modelViewMatrix * vec4(position, 1.0); vV = normalize(-mv.xyz); gl_Position = projectionMatrix * mv; }',
+      fragmentShader: 'varying vec2 vUv; varying vec3 vN; varying vec3 vV; varying vec3 vP; uniform float uT; void main(){ float f = pow(abs(dot(normalize(vN), normalize(vV))), 1.25); float rays = 0.58 + 0.42 * sin(atan(vP.z, vP.x) * 11.0 + uT * 0.18) * cos(atan(vP.z, vP.x) * 5.0 - uT * 0.09); float axial = smoothstep(0.0, 0.14, vUv.y) * pow(1.0 - vUv.y, 1.15); float a = f * axial * rays * 0.095 * (0.9 + 0.1 * sin(uT * 0.7 + vUv.y * 4.0)); gl_FragColor = vec4(vec3(0.76, 0.17, 0.14) * a, a); }',
+    });
+    const redCone = new THREE.Mesh(new THREE.ConeGeometry(8.6, 20, 44, 1, true), redShaftMat);
+    redCone.frustumCulled = false;
+    {
+      const rFrom = this.holeRedLight.position, rTo = this.holeRedLight.target.position;
+      const rDir = rTo.clone().sub(rFrom); const rLen = rDir.length(); rDir.normalize();
+      redCone.scale.set(1, rLen / 20, 1);
+      redCone.position.copy(rFrom).addScaledVector(rDir, rLen * 0.5);
+      redCone.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), rDir);
+    }
+    this.shafts.push(redCone); this.fxGroup.add(redCone);
 
     // Real dark night sky & detailed Moon passing gracefully across the carved cavern ceiling hole (ZERO blown-out white blob!)
     const nightBack = new THREE.Mesh(new THREE.PlaneGeometry(34, 34), new THREE.MeshBasicMaterial({ color: 0x050508, fog: false }));
@@ -692,6 +794,7 @@ export class Studio {
     const dir = this.tmpA.copy(to).sub(from); const len = dir.length(); dir.normalize();
     cone.scale.set(1, len / 17, 1); cone.position.copy(from).addScaledVector(dir, len / 2); cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), dir);
     (cone.material as THREE.ShaderMaterial).uniforms.uT.value = t;
+    if (this.shafts[1]) (this.shafts[1].material as THREE.ShaderMaterial).uniforms.uT.value = t;
     for (const m of this.mistMats) m.uniforms.uTime.value = t;
     // realistic reflective blood stream waves & organic mound breathing
     (this.waterReflector.material as THREE.ShaderMaterial).uniforms.uTime.value = t;

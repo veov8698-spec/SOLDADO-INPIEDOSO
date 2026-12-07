@@ -5,11 +5,15 @@ export const SHOTGUN_SCALE = 0.8;
 export const ROOM = { half: 30, height: 20 };
 
 export interface Obstacle { x: number; z: number; hx: number; hz: number; h: number; deco?: boolean }
-export const CREATURE_ALTAR = { x: 0, z: 8.6, rx: 4.9, rz: 5.5, step: 0.9, h: 0.56 };
+export const CREATURE_ALTAR = { x: 0, z: 8.6, rx: 4.8, rz: 5.4, step: 0.56, steps: 4, h: 0.72 };
 export function groundHeightAt(x: number, z: number): number {
   const dx = Math.abs(x - CREATURE_ALTAR.x), dz = Math.abs(z - CREATURE_ALTAR.z);
-  if (dx <= CREATURE_ALTAR.rx && dz <= CREATURE_ALTAR.rz) return CREATURE_ALTAR.h;
-  if (dx <= CREATURE_ALTAR.rx + CREATURE_ALTAR.step && dz <= CREATURE_ALTAR.rz + CREATURE_ALTAR.step) return CREATURE_ALTAR.h * 0.5;
+  const { rx, rz, step, steps, h } = CREATURE_ALTAR;
+  if (dx <= rx && dz <= rz) return h;
+  for (let i = 1; i <= steps - 1; i++) {
+    const pad = i * step;
+    if (dx <= rx + pad && dz <= rz + pad) return h * (1 - i / steps);
+  }
   return 0;
 }
 

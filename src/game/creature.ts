@@ -157,10 +157,13 @@ export class Creature {
     this.rot('Spine', breath * 0.028 - fl * (0.14 + this.hitPitch * 0.04) + tremor, Math.sin(time * 0.55) * 0.010 + fl * 0.09 * this.hitSide, Math.sin(time * 0.72) * 0.012 + fl * 0.08 * this.hitSide);
     this.rot('Chest', breath * 0.032 - fl * 0.19 - tremor * 0.8, Math.sin(time * 0.55 + 0.4) * 0.010 + fl * 0.12 * this.hitSide, Math.sin(time * 0.68 + 1.0) * 0.012 - fl * 0.07 * this.hitSide);
 
-    // 2) ONLY the Head / UpperJaw moves slowly to look toward the player + snaps back & roars open on shotgun hits!
+    // 2) Head / UpperJaw + articulated LowerJaw (both jaws open/close & snarl while keeping inverted human hands planted at y=0!)
     const cycle = Math.sin(time * 1.08) * 0.72 + Math.sin(time * 2.16 - 0.7) * 0.28; // -1 (wide open) .. +1 (closed)
-    const jawPitch = clamp(cycle * 0.145 - 0.015 - prox * 0.045 - twitch * 0.055 - fl * 0.24 - Math.abs(tremor) * 0.8, -0.32, 0.135);
+    const jawPitch = clamp(cycle * 0.135 - 0.015 - prox * 0.045 - twitch * 0.055 - fl * 0.22 - Math.abs(tremor) * 0.7, -0.28, 0.13);
+    const openAmt = clamp(0.06 - jawPitch, 0, 0.34);
+    const lowerPitch = clamp(openAmt * 0.56 + twitch * 0.045 + fl * 0.13 + Math.sin(time * 3.1) * 0.012, -0.04, 0.21);
     this.rot('UpperJaw', jawPitch + this.headPitch * 0.75, this.headYaw + fl * 0.18 * this.hitSide + tremor * 0.6, Math.sin(time * 0.62) * 0.018 - fl * 0.11 * this.hitSide);
+    this.rot('LowerJaw', lowerPitch + this.headPitch * 0.22, this.headYaw * 0.55 + fl * 0.10 * this.hitSide - tremor * 0.4, Math.sin(time * 0.78) * 0.014);
 
     // 3) Clawed upper arms: calm eerie idle breathing & subtle reaching impulse (anatomically bounded)
     const alertTgt = clamp(1 - (dist - 7.5) / 10.0, 0, 1);
