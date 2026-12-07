@@ -114,6 +114,8 @@ export class FX {
   private shockMesh: THREE.Mesh;
   private shockMat: THREE.ShaderMaterial;
   private shockT = 1;
+  private tracers: { m: THREE.Mesh; mat: THREE.MeshBasicMaterial; a: THREE.Vector3; b: THREE.Vector3; age: number; dur: number }[] = [];
+  private tracerHead = 0;
   private smokeAccum = 0;
   private visorSteamAcc = 0;
   private chestSteamAcc = 0;
@@ -147,6 +149,38 @@ export class FX {
     if (shellProto) for (let i = 0; i < 10; i++) {
       const m = shellProto.clone(); m.visible = false; m.scale.setScalar(2.15); scene.add(m);
       this.shells.push({ m, v: new THREE.Vector3(), w: new THREE.Vector3(), life: 0, bounces: 0 });
+    }
+    // High-velocity visible pellet trajectory streaks (stretched glowing bolt along shot path!)
+    const trGeo = new THREE.CylinderGeometry(0.008, 0.016, 1, 5, 1, true);
+    trGeo.translate(0, 0.5, 0); trGeo.rotateX(Math.PI / 2);
+    for (let i = 0; i < 20; i++) {
+      const tMat = new THREE.MeshBasicMaterial({ color: 0xffd699, transparent: true, opacity: 0.72, depthWrite: false, blending: THREE.AdditiveBlending });
+      const tm = new THREE.Mesh(trGeo, tMat);
+      tm.visible = false; tm.frustumCulled = false; tm.renderOrder = 12;
+      this.group.add(tm);
+      this.tracers.push({ m: tm, mat: tMat, a: new THREE.Vector3(), b: new THREE.Vector3(), age: 1, dur: 0.14 });
+    }
+  }
+  /** Visible pellet trajectory bolt + tight local smoke trail that follows the shot path briefly & dissipates near the barrel */
+  shotTracer(start: THREE.Vector3, end: THREE.Vector3, idx: number) {
+    const tr = this.tracers[this.tracerHead]; this.tracerHead = (this.tracerHead + 1) % this.tracers.length;
+    tr.a.copy(start); tr.b.copy(end);
+    tr.age = 0; tr.dur = 0.11 + Math.random() * 0.05;
+    tr.m.visible = true;
+    // Soft wispy smoke ribbon following the first ~2.6m of the pellet path, high-drag so smoke stays local & fades out fast!
+    if (idx % 2 === 0) {
+      const dir = end.clone().sub(start);
+      const maxLen = Math.min(dir.length(), 2.8);
+      if (maxLen > 0.25) {
+        dir.normalize();
+        const v = new THREE.Vector3();
+        for (let k = 0; k < 4; k++) {
+          const d = 0.28 + (k / 3) * (maxLen - 0.35) + Math.random() * 0.2;
+          const p = start.clone().addScaledVector(dir, d);
+          v.copy(dir).multiplyScalar(0.55 + Math.random() * 0.65).add(new THREE.Vector3(this.r(0.28), 0.18 + Math.random() * 0.25, this.r(0.28)));
+          this.smoke.spawn(p, v, 0.045 + k * 0.018, 0.52 + Math.random() * 0.32, k === 0 ? 0x6b635b : 0x524f4c, 0.095 - k * 0.015, 0.22, 3.8, -0.14);
+        }
+      }
     }
   }
   r(a: number) { return (Math.random() - 0.5) * a; }
@@ -418,6 +452,22 @@ export class FX {
     if (this.emberT > 0) { this.emberT -= dt; this.emberLight.intensity *= Math.exp(-dt * 4.2); if (this.emberT <= 0) this.emberLight.intensity = 0; }
     this.heat *= Math.exp(-dt * 1.7);
     if (this.hitT > 0) { this.hitT -= dt; this.hitLight.intensity *= Math.exp(-dt * 24); if (this.hitT <= 0) this.hitLight.intensity = 0; }
+    // Animate pellet trajectory tracer bolts racing smoothly along start -> impact
+    for (const tr of this.tracers) {
+      if (!tr.m.visible) continue;
+      tr.age += dt;
+      const u = tr.age / tr.dur;
+      if (u >= 1) { tr.m.visible = false; continue; }
+      const head = Math.min(1, u * 1.45);
+      const tail = Math.max(0, u * 1.15 - 0.38);
+      const p0 = tr.a.clone().lerp(tr.b, tail);
+      const p1 = tr.a.clone().lerp(tr.b, head);
+      const len = Math.max(0.05, p0.distanceTo(p1));
+      tr.m.position.copy(p0);
+      tr.m.lookAt(p1);
+      tr.m.scale.set(1, 1, len);
+      tr.mat.opacity = 0.78 * (1 - u) * (1 - u);
+    }
     const q = new THREE.Quaternion(), e = new THREE.Euler();
     for (const s of this.shells) {
       if (s.life <= 0) continue; s.life -= dt;

@@ -156,7 +156,7 @@ export class Player {
         }
       }
       hp.copy(m).addScaledVector(dir, bestT);
-      ctx.fx.glow.spawn(m.clone().addScaledVector(dir, 1.5), dir.clone().multiplyScalar(120), 0.03, 0.09, 0xffd9a0, 1.5, 0, 0, 0);
+      ctx.fx.shotTracer(m, hp, i);
       if (hitC) {
         hitCreature = true; cHitCount++; avgHit.add(hp);
         ctx.fx.creatureImpact(hp, dir, hitN, i % 2 === 0 ? 1.05 : 0.72);

@@ -334,16 +334,16 @@ export class Game {
     const yaw = d ? d.yaw : this.camYaw;
     const basePitch = d ? d.pitch : this.camPitch;
     const pitch = basePitch + this.kick * 0.55;
-    // Keep the hero offset further to the side away from the center crosshair + cinematic diagonal weapon angle!
+    // Keep the hero clearly visible on the left-third in a cinematic diagonal 3/4 view (head, torso, tabard & gun-arm in frame, clear of reticle!)
     const wpnK = Math.max(this.aimK, this.diagK);
-    const baseDist = d ? d.dist : lerp(this.camDist, Math.min(this.camDist, 1.32), wpnK);
-    const dist = baseDist - this.sprintK * 0.12 + P.landT * 0.12 - this.aimK * 0.05;
-    const sideBase = clamp(this.camDist * 0.44 + 0.18, 0.90, 1.34);
-    const offX = d ? d.offX : lerp(sideBase, 1.44, this.diagK) + this.aimK * 0.08;
-    const camYOff = lerp(0.14, 0.04, this.diagK);
+    const baseDist = d ? d.dist : lerp(this.camDist, Math.max(1.62, Math.min(this.camDist, 1.68)), wpnK);
+    const dist = baseDist - this.sprintK * 0.12 + P.landT * 0.12 - this.aimK * 0.04;
+    const sideBase = clamp(this.camDist * 0.36 + 0.08, 0.72, 1.04);
+    const offX = d ? d.offX : lerp(sideBase, 0.90, this.diagK) + this.aimK * 0.04;
+    const camYOff = lerp(0.14, 0.08, this.diagK);
 
-    // Pivot tracks shoulder height with subtle low-angle cinematic drop when diagonal framing engages
-    const target = d?.target ? d.target.clone() : P.pos.clone().add(new V3(0, (d ? d.h : 1.74) - this.diagK * 0.10 - this.landK * 0.35 - P.dodgeT * 0.3, 0));
+    // Pivot tracks shoulder height so diagonal framing keeps torso, helmet & extended weapon arm cleanly in view
+    const target = d?.target ? d.target.clone() : P.pos.clone().add(new V3(0, (d ? d.h : 1.72) - this.diagK * 0.05 - this.landK * 0.35 - P.dodgeT * 0.3, 0));
     const lam = d ? 40 : lerp(9.5, 5.2, clamp(spN / 5 + this.dodgeK, 0, 1)) + wpnK * 4;
     this.pivot.lerp(target, 1 - Math.exp(-lam * dt));
 
@@ -375,18 +375,18 @@ export class Game {
     camPos.y = Math.max(0.35, camPos.y);
     cam.position.copy(camPos); this.camPos.copy(camPos);
 
-    // Converge camera sight diagonally past the shoulder onto focus target so the hero stands in 3/4 diagonal silhouette while reticle stays dead-on!
-    const focusStable = this.pivot.clone().addScaledVector(f3Base, 16.5);
-    const focusLive = this.pivot.clone().addScaledVector(f3, 16.5);
+    // Converge camera sight diagonally past the right shoulder onto forward target (~15m) so character & gun arm stay framed in 3/4 diagonal!
+    const focusStable = this.pivot.clone().addScaledVector(f3Base, 15.0);
+    const focusLive = this.pivot.clone().addScaledVector(f3, 15.0);
     const look = d ? camPos.clone().addScaledVector(f3, 24) : focusLive;
     cam.lookAt(look);
     const runRoll = Math.sin(ph * Math.PI * 2) * (0.018 * runFull + 0.006 * run) * gw;
-    const roll = clamp(-P.turnRate * 0.011 - P.accel.x * 0.0018, -0.045, 0.045) - this.diagK * 0.022 + runRoll + this.noise(t * 1.5, 21) * 0.011 * sh;
+    const roll = clamp(-P.turnRate * 0.011 - P.accel.x * 0.0018, -0.045, 0.045) - this.diagK * 0.016 + runRoll + this.noise(t * 1.5, 21) * 0.011 * sh;
     cam.rotateZ(roll * Math.max(0.5, SETTINGS.shake));
     cam.rotateX(this.noise(t * 1.5, 5) * 0.008 * sh);
 
-    // Cinematic dark horror FOV (54° tight lens -> 41° diagonal weapon immersion + sharp shotgun kickback!)
-    const fovT = lerp(54, 41.5, Math.max(this.aimK, this.diagK * 0.85)) + this.shotFov + 9 * this.sprintK * SETTINGS.fovEffect + this.dodgeK * 5 * SETTINGS.fovEffect - this.landK * 3;
+    // Cinematic dark horror FOV (54° -> 46.5° diagonal weapon immersion keeping hero & gun-arm completely visible!)
+    const fovT = lerp(54, 46.5, Math.max(this.aimK, this.diagK * 0.85)) + this.shotFov + 9 * this.sprintK * SETTINGS.fovEffect + this.dodgeK * 5 * SETTINGS.fovEffect - this.landK * 3;
     this.fovCur = damp(this.fovCur, fovT, 9, dt); cam.fov = this.fovCur; cam.updateProjectionMatrix();
 
     // Post-FX: ghost-free centered motion blur + foreground DOF on aim/weapon + shotgun blast shockwave distortion!
