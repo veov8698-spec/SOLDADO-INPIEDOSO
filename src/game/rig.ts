@@ -121,9 +121,11 @@ class Cloth {
   /** Rest drape position in world space, shifted slightly outward so cloth never clips/sticks into armor meshes */
   followWorld(c: number, r: number, anchorPos: THREE.Vector3, anchorQ: THREE.Quaternion, hm: THREE.Matrix4, out: THREE.Vector3) {
     const rf = r / (this.rows - 1);
+    // Match anchor scale when attaching world cloth particles (e.g. expanded Chest)
     out.copy(this.restOff[c][r]);
     if (this.front) out.z += 0.015 + 0.034 * rf;
     else out.z -= 0.026 + 0.042 * rf;
+    if (!this.front) out.multiply(this.ch.bones.Chest.scale);
     return out.applyQuaternion(anchorQ).add(anchorPos).multiplyScalar(this.ch.k).applyMatrix4(hm);
   }
 
@@ -590,6 +592,16 @@ export class Character {
     const L = (a: string, b: string) => this.restWP[a].distanceTo(this.restWP[b]);
     this.len = { thigh: L('ThighL', 'ShinL'), shin: L('ShinL', 'FootL'), upper: L('UpperArmL', 'ForeArmL'), fore: L('ForeArmL', 'HandL') };
 
+    // Expand Spine & Chest armor volume subtly (~9-12% broader/deeper chestplate) while counter-scaling Neck & Shoulders back to 1.0 so arms/head/weapon grip stay exact!
+    if (this.bones.Spine && this.bones.Chest) {
+      this.bones.Spine.scale.set(1.045, 1.055, 1.055);
+      this.bones.Chest.scale.set(1.055, 1.040, 1.075);
+      const sx = 1 / (1.045 * 1.055), sy = 1 / (1.055 * 1.040), sz = 1 / (1.055 * 1.075);
+      if (this.bones.Neck) this.bones.Neck.scale.set(sx, sy, sz);
+      if (this.bones.ShoulderL) this.bones.ShoulderL.scale.set(sx, sy, sz);
+      if (this.bones.ShoulderR) this.bones.ShoulderR.scale.set(sx, sy, sz);
+    }
+
     // Precompute Left Hand cradling orientation for two-handed shotgun forend support
     const dL = this.restWP.HandL.clone().sub(this.restWP.ForeArmL).normalize();
     const wantL = new V3(-0.42, 0.36, 0.83).normalize(); // fingers wrap up & right around ribbed pump forend
@@ -874,14 +886,18 @@ export class Character {
       const cIdlePitch = -breath * 0.026 * idleW;
       const cIdleYaw = shift * 0.025 * idleW;
 
-      // Clean Mixamo grounded gait with subtle heavy torso weight (no ThighL/R twist artifacts!)
+      // Clean Mixamo grounded gait + broad upright heroic chest posture (no hunched/shrunk chest!)
       const mc = this.mech;
+      const chestOpen = -0.055; // gently lifts ribcage & expands chest armor outward instead of hunching forward
       if (Math.abs(extraLean) > 1e-4 || Math.abs(p.hipsYaw + hIdleYaw + mc.yaw * 0.3) > 1e-4 || Math.abs(hIdleRoll) > 1e-4) {
         this.d('Hips', extraLean * 0.35 + mc.pitch * 0.20, p.hipsYaw + hIdleYaw + mc.yaw * 0.30, S.roll * 0.3 + hIdleRoll + mc.roll * 0.5);
       }
-      this.d('Spine', extraLean * 0.3 + (p.chestPitch + cIdlePitch) * 0.38 + S.pitch * 0.32 + mc.pitch * 0.25, (p.chestYaw + cIdleYaw + aimStrafeCY) * 0.44 - mc.yaw * 0.22, S.roll * 0.3 + cRoll * 0.45 - mc.roll * 0.35);
-      this.d('Chest', extraLean * 0.35 + (p.chestPitch + cIdlePitch) * 0.62 + S.pitch * 0.48 + mc.pitch * 0.28, (p.chestYaw + cIdleYaw + aimStrafeCY) * 0.56 - mc.yaw * 0.20, S.roll * 0.4 + cRoll * 0.55 - mc.roll * 0.22);
-      const tot = extraLean + p.chestPitch + cIdlePitch + S.pitch;
+      this.d('Spine', extraLean * 0.28 + (p.chestPitch + cIdlePitch) * 0.38 + S.pitch * 0.32 + mc.pitch * 0.25 + chestOpen * 0.35, (p.chestYaw + cIdleYaw + aimStrafeCY) * 0.44 - mc.yaw * 0.22, S.roll * 0.3 + cRoll * 0.45 - mc.roll * 0.35);
+      this.d('Chest', extraLean * 0.32 + (p.chestPitch + cIdlePitch) * 0.62 + S.pitch * 0.48 + mc.pitch * 0.28 + chestOpen * 0.65, (p.chestYaw + cIdleYaw + aimStrafeCY) * 0.56 - mc.yaw * 0.20, S.roll * 0.4 + cRoll * 0.55 - mc.roll * 0.22);
+      // Pull shoulders cleanly back (-Z) & slightly outward/up (+Y) so chest reactor stays proud & framed
+      this.d('ShoulderL', 0, 0.055, 0.032);
+      this.d('ShoulderR', 0, -0.055, -0.032);
+      const tot = extraLean + p.chestPitch + cIdlePitch + S.pitch + chestOpen * 0.4;
       const hYaw = (p.headYaw ?? 0) + scan * 0.14 * idleW + S.hy * (p.aiming ? 0.06 : 0.35);
       const hPitch = (p.headPitch ?? 0) - tot * 0.35 + breath * 0.022 * idleW;
       this.d('Neck', hPitch * 0.4, hYaw * 0.42, -cRoll * 0.35);
