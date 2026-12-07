@@ -409,8 +409,8 @@ class LocoMixer {
     // AIM/STRAFE (p.aiming): omnidirectional tactical footwork with hysteresis & upper-body counter-yaw!
     const sp = p.speed;
     const moving = p.grounded && sp > 0.16;
-    const runK = sstep(1.9, 3.2, sp);
-    const sprK = sstep(3.4, 4.6, sp);
+    const runK = sstep(2.0, 3.6, sp);
+    const sprK = sstep(4.0, 5.6, sp);
     const strafeMode = !!p.aiming;
     const moveDirLen = Math.hypot(p.vel.x, p.vel.z);
     const fwdAmt = moveDirLen > 0.1 ? Math.abs(p.vel.z) / moveDirLen : 1;
@@ -472,11 +472,11 @@ class LocoMixer {
     this.stepDwellT = Math.max(0, this.stepDwellT - dt);
     const cadenceMul = this.stepDwellT > 0 ? lerp(lerp(0.14, 0.85, 1 - Math.min(1, this.stepDwellT / 0.14)), 1.0, runK * 0.6) : 1.0;
 
-    // Advance clip clocks with HEAVY ARMORED CADENCE (brief hydraulic plant pause on every footstep!)
+    // Advance clip clocks with HEAVY ARMORED CADENCE + faster athletic sprint tempo when sprinting!
     this.times.idle += dt * 0.85;
-    const walkRate = (backward ? -clamp(0.58 + sp * 0.16, 0.58, 0.80) : clamp(0.64 + sp * 0.15, 0.66, 0.88)) * cadenceMul;
+    const walkRate = (backward ? -clamp(0.58 + sp * 0.16, 0.58, 0.80) : clamp(0.66 + sp * 0.16, 0.68, 0.92)) * cadenceMul;
     this.times.walk += dt * walkRate;
-    const runRate = lerp(0.78, 0.98, sprK) * (this.stepDwellT > 0 ? 0.58 : 1.0); // heavy armored run -> driving sprint
+    const runRate = lerp(1.06, 1.38, sprK) * (this.stepDwellT > 0 ? 0.72 : 1.0); // explosive athletic run -> powerful extended sprint
     this.times.run += dt * runRate;
     const stWalkRate = clamp(0.64 + sp * 0.12, 0.65, 0.82) * cadenceMul;
     this.times.strafeLWalk += dt * stWalkRate;
@@ -531,6 +531,24 @@ class LocoMixer {
       }
       const len = Math.hypot(ax, ay, az, aw) || 1;
       bone.quaternion.set(ax / len, ay / len, az / len, aw / len);
+      // Dynamically lengthen leg stride swing during fast run / sprint along the true Mixamo stride axis
+      const cleanName = san(bn);
+      if (runK > 0.05 && this.clips.idle && (cleanName === 'ThighL' || cleanName === 'ThighR' || cleanName === 'ShinL' || cleanName === 'ShinR')) {
+        const gain = (cleanName.startsWith('Thigh') ? 0.34 : 0.22) * (0.45 * runK + 0.55 * sprK);
+        if (gain > 0.005) {
+          this.sampleClip(this.clips.idle, this.times.idle, bn, T.q2);
+          T.q3.copy(T.q2).invert().multiply(bone.quaternion);
+          if (T.q3.w < 0) T.q3.set(-T.q3.x, -T.q3.y, -T.q3.z, -T.q3.w);
+          const halfA = Math.acos(clamp(T.q3.w, -1, 1));
+          const sinH = Math.sin(halfA);
+          if (sinH > 1e-4 && halfA < 1.35) {
+            const newHalf = Math.min(1.48, halfA * (1 + gain));
+            const sc = Math.sin(newHalf) / sinH;
+            T.q3.set(T.q3.x * sc, T.q3.y * sc, T.q3.z * sc, Math.cos(newHalf));
+            bone.quaternion.copy(T.q2).multiply(T.q3).normalize();
+          }
+        }
+      }
     }
   }
 }
@@ -803,7 +821,7 @@ export class Character {
     const sp = p.speed;
     const gTarget = p.grounded ? sstep(0.15, 0.9, sp) : 0;
     this.gaitW = damp(this.gaitW, gTarget, 9, dt);
-    const run = sstep(1.9, 3.2, sp), spr = sstep(3.4, 4.6, sp);
+    const run = sstep(2.0, 3.6, sp), spr = sstep(4.0, 5.6, sp);
 
     // Secondary heavy armor inertia springs
     const S = this.spr; const ax = p.accel;
@@ -951,11 +969,16 @@ export class Character {
     this.hipsFrameQ.copy(this.bones.Hips.getWorldQuaternion(T.q1)).multiply(T.q2.copy(this.restWQ.Hips).invert());
     if (this.holsterVis) { this.holsterVis.position.copy(this.hipsFrameP); this.holsterVis.quaternion.copy(this.hipsFrameQ); }
 
-    // Weapon inertia springs (chest-frame, heavy lag)
+    // Weapon inertia springs (chest-frame; lock tightly to zero while aiming/firing so shots go 100% straight even on the move!)
+    const aimStabilize = p.aiming ? 0.06 : clamp(1 - (p.twoHandGun || 0) * 0.85, 0.08, 1);
     for (const side of ['L', 'R'] as const) {
       const o = this.woff[side], v = this.woff[side === 'L' ? 'Lv' : 'Rv'];
-      const tgt = T.v1.set(-ax.x * 0.003 - p.turnRate * 0.008 * (side === 'L' ? 1 : -1), -ax.y * 0.002, -ax.z * 0.004);
-      v.x += ((tgt.x - o.x) * 70 - v.x * 9) * dt; v.y += ((tgt.y - o.y) * 70 - v.y * 9) * dt; v.z += ((tgt.z - o.z) * 70 - v.z * 9) * dt;
+      const tgt = T.v1.set(
+        (-ax.x * 0.003 - p.turnRate * 0.008 * (side === 'L' ? 1 : -1)) * aimStabilize,
+        (-ax.y * 0.002) * aimStabilize,
+        (-ax.z * 0.004) * aimStabilize,
+      );
+      v.x += ((tgt.x - o.x) * 85 - v.x * 11) * dt; v.y += ((tgt.y - o.y) * 85 - v.y * 11) * dt; v.z += ((tgt.z - o.z) * 85 - v.z * 11) * dt;
       o.addScaledVector(v, dt);
     }
 

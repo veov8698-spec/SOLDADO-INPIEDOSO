@@ -109,7 +109,9 @@ export class FX {
   /** thermal haze intensity (0..1) + world anchor read by the post-process heat-distortion pass */
   heat = 0; heatPos = new THREE.Vector3();
   decals: THREE.Mesh[] = []; decalHead = 0;
-  shells: { m: THREE.Object3D; v: THREE.Vector3; w: THREE.Vector3; life: number; bounces: number }[] = [];
+  bootDecals: { m: THREE.Mesh; mat: THREE.MeshBasicMaterial; age: number; maxAge: number; baseOp: number }[] = []; bootHead = 0;
+  ripples: { m: THREE.Mesh; mat: THREE.MeshBasicMaterial; age: number; dur: number; maxScale: number }[] = []; rippleHead = 0;
+  shells: { m: THREE.Object3D; v: THREE.Vector3; w: THREE.Vector3; life: number; bounces: number; grav: number }[] = [];
   onShellBounce: (() => void) | null = null;
   private shockMesh: THREE.Mesh;
   private shockMat: THREE.ShaderMaterial;
@@ -146,9 +148,67 @@ export class FX {
     const dm = new THREE.MeshBasicMaterial({ map: dtex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, color: 0x111111 });
     const dg = new THREE.PlaneGeometry(1, 1);
     for (let i = 0; i < 48; i++) { const m = new THREE.Mesh(dg, dm); m.visible = false; scene.add(m); this.decals.push(m); }
-    if (shellProto) for (let i = 0; i < 10; i++) {
-      const m = shellProto.clone(); m.visible = false; m.scale.setScalar(2.15); scene.add(m);
-      this.shells.push({ m, v: new THREE.Vector3(), w: new THREE.Vector3(), life: 0, bounces: 0 });
+
+    // Procedural tactical boot-sole bloody footprint decals (heel + lugged forefoot)
+    const bCvs = document.createElement('canvas'); bCvs.width = 128; bCvs.height = 256;
+    const bCtx = bCvs.getContext('2d')!;
+    bCtx.clearRect(0, 0, 128, 256);
+    const drawSolePart = (cx: number, cy: number, rx: number, ry: number, lugs: number) => {
+      const g = bCtx.createRadialGradient(cx, cy, 4, cx, cy, ry * 1.15);
+      g.addColorStop(0, 'rgba(92,8,8,0.92)'); g.addColorStop(0.68, 'rgba(65,4,6,0.75)'); g.addColorStop(1, 'rgba(35,2,4,0)');
+      bCtx.fillStyle = g;
+      bCtx.beginPath(); bCtx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2); bCtx.fill();
+      bCtx.globalCompositeOperation = 'destination-out';
+      for (let i = 0; i < lugs; i++) {
+        const y = cy - ry * 0.72 + (i / Math.max(1, lugs - 1)) * ry * 1.44;
+        bCtx.fillStyle = 'rgba(0,0,0,0.48)';
+        bCtx.fillRect(cx - rx * 0.92, y - 3, rx * 1.84, 5);
+      }
+      bCtx.globalCompositeOperation = 'source-over';
+    };
+    drawSolePart(64, 78, 34, 58, 5);
+    drawSolePart(64, 194, 28, 36, 3);
+    // Subtle blood smear droplets around heel/toe
+    for (let i = 0; i < 12; i++) {
+      bCtx.fillStyle = 'rgba(80,6,8,0.48)';
+      bCtx.beginPath();
+      bCtx.arc(28 + Math.random() * 72, 24 + Math.random() * 208, 2 + Math.random() * 4.5, 0, Math.PI * 2);
+      bCtx.fill();
+    }
+    const bootTex = new THREE.CanvasTexture(bCvs);
+    bootTex.colorSpace = THREE.SRGBColorSpace;
+    const bootGeo = new THREE.PlaneGeometry(0.18, 0.36);
+    bootGeo.rotateX(-Math.PI / 2);
+    for (let i = 0; i < 64; i++) {
+      const mat = new THREE.MeshBasicMaterial({ map: bootTex, transparent: true, opacity: 0.78, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -5, color: 0xffffff });
+      const m = new THREE.Mesh(bootGeo, mat);
+      m.visible = false; m.renderOrder = 3;
+      scene.add(m);
+      this.bootDecals.push({ m, mat, age: 0, maxAge: 20, baseOp: 0.78 });
+    }
+
+    // Expanding liquid blood ripples when boots splash into blood stream or pools
+    const rCvs = document.createElement('canvas'); rCvs.width = 128; rCvs.height = 128;
+    const rCtx = rCvs.getContext('2d')!;
+    const rg = rCtx.createRadialGradient(64, 64, 26, 64, 64, 62);
+    rg.addColorStop(0.0, 'rgba(0,0,0,0)');
+    rg.addColorStop(0.65, 'rgba(185,28,24,0.0)');
+    rg.addColorStop(0.82, 'rgba(215,52,42,0.88)');
+    rg.addColorStop(0.92, 'rgba(255,140,120,0.45)');
+    rg.addColorStop(1.0, 'rgba(0,0,0,0)');
+    rCtx.fillStyle = rg; rCtx.fillRect(0, 0, 128, 128);
+    const ripTex = new THREE.CanvasTexture(rCvs);
+    const ripGeo = new THREE.PlaneGeometry(1, 1); ripGeo.rotateX(-Math.PI / 2);
+    for (let i = 0; i < 18; i++) {
+      const mat = new THREE.MeshBasicMaterial({ map: ripTex, transparent: true, opacity: 0.65, depthWrite: false, blending: THREE.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -6 });
+      const m = new THREE.Mesh(ripGeo, mat); m.visible = false; m.renderOrder = 5;
+      scene.add(m);
+      this.ripples.push({ m, mat, age: 1, dur: 0.85, maxScale: 0.9 });
+    }
+
+    if (shellProto) for (let i = 0; i < 12; i++) {
+      const m = shellProto.clone(); m.visible = false; m.scale.setScalar(2.45); scene.add(m);
+      this.shells.push({ m, v: new THREE.Vector3(), w: new THREE.Vector3(), life: 0, bounces: 0, grav: 12 });
     }
     // High-velocity visible pellet trajectory streaks (stretched glowing bolt along shot path!)
     const trGeo = new THREE.CylinderGeometry(0.008, 0.016, 1, 5, 1, true);
@@ -433,15 +493,82 @@ export class FX {
     m.rotateZ(Math.random() * 6.28); m.scale.setScalar(size * (0.8 + Math.random() * 0.5)); (m.material as THREE.MeshBasicMaterial).color.setHex(0x0e0e0e);
     void color;
   }
-  ejectShell(p: THREE.Vector3, right: THREE.Vector3, up: THREE.Vector3) {
+  /** Wet bloody boot sole decal left on stone/altar when walking out of blood stream or organic mounds */
+  footprintDecal(p: THREE.Vector3, yaw: number, side: -1 | 1, stain: number) {
+    const b = this.bootDecals[this.bootHead]; this.bootHead = (this.bootHead + 1) % this.bootDecals.length;
+    b.m.visible = true;
+    b.m.position.set(p.x, p.y + 0.014, p.z);
+    b.m.rotation.set(0, yaw + (Math.random() - 0.5) * 0.09, 0);
+    b.m.scale.set(side * (0.95 + Math.random() * 0.12), 1, 0.96 + Math.random() * 0.10);
+    b.age = 0; b.maxAge = 16 + stain * 8;
+    b.baseOp = Math.min(0.92, 0.22 + stain * 0.68);
+    b.mat.opacity = b.baseOp;
+    b.mat.color.setHex(stain > 0.6 ? 0xffffff : 0xc8a4a4);
+  }
+  /** Liquid crimson blood splashes + expanding surface ripple when stepping into blood water or fleshy mounds */
+  bloodSplash(p: THREE.Vector3, power = 1, vel?: THREE.Vector3, isLiquid = true) {
+    const v = new THREE.Vector3();
+    const nDrops = Math.round((isLiquid ? 14 : 9) * (0.65 + power * 0.6));
+    for (let i = 0; i < nDrops; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const radSpd = (isLiquid ? 1.15 : 0.75) + Math.random() * (isLiquid ? 1.85 : 1.15) * power;
+      v.set(Math.cos(ang) * radSpd, (isLiquid ? 1.35 : 0.75) + Math.random() * (isLiquid ? 2.15 : 1.05) * power, Math.sin(ang) * radSpd);
+      if (vel) v.addScaledVector(vel, 0.16);
+      const col = i % 4 === 0 ? 0x8f1414 : i % 2 === 0 ? 0x5c080a : 0x330406;
+      const sz = (isLiquid ? 0.032 : 0.026) + Math.random() * 0.038;
+      this.smoke.spawn(p.clone().add(new THREE.Vector3(this.r(0.14), 0.03, this.r(0.14))), v, sz, 0.42 + Math.random() * 0.36, col, isLiquid ? 0.92 : 0.85, 0.06, 0.75, 11.5);
+    }
+    if (isLiquid) {
+      const r = this.ripples[this.rippleHead]; this.rippleHead = (this.rippleHead + 1) % this.ripples.length;
+      r.m.visible = true; r.m.position.set(p.x, p.y + 0.018, p.z);
+      r.age = 0; r.dur = 0.65 + power * 0.32; r.maxScale = 0.72 + power * 0.55;
+      r.m.scale.setScalar(0.16); r.mat.opacity = 0.68;
+      // Wet glint specks above splash
+      for (let i = 0; i < 4; i++) {
+        v.set(this.r(1.8), 1.0 + Math.random() * 1.4, this.r(1.8));
+        this.glow.spawn(p.clone().add(new THREE.Vector3(0, 0.04, 0)), v, 0.018 + Math.random() * 0.014, 0.22 + Math.random() * 0.18, 0xe03224, 1.35, -0.01, 1.0, 10.5);
+      }
+    }
+  }
+  ejectShell(p: THREE.Vector3, right: THREE.Vector3, up: THREE.Vector3, camPos?: THREE.Vector3, camRight?: THREE.Vector3, camUp?: THREE.Vector3) {
     const s = this.shells.find((x) => x.life <= 0) || this.shells[0]; if (!s) return;
-    s.life = 4; s.bounces = 0; s.m.visible = true; s.m.position.copy(p);
-    s.v.copy(right).multiplyScalar(2.6 + Math.random()).addScaledVector(up, 2.6 + Math.random() * 1.2);
-    s.w.set(this.r(30), this.r(30), this.r(30));
+    s.life = 4.2; s.bounces = 0; s.m.visible = true; s.m.position.copy(p);
+    if (camPos && camRight && camUp) {
+      // Dynamic cinematic arc: medium-slow floaty trajectory passing smoothly past the right side of the camera lens!
+      const passTarget = camPos.clone().addScaledVector(camRight, 0.54 + Math.random() * 0.18).addScaledVector(camUp, -0.06 + Math.random() * 0.14);
+      const dirToPass = passTarget.sub(p).normalize();
+      s.v.copy(dirToPass).multiplyScalar(2.45 + Math.random() * 0.45)
+        .addScaledVector(up, 1.62 + Math.random() * 0.32)
+        .addScaledVector(right, 0.35 + Math.random() * 0.25);
+      s.grav = 6.2; // slower floaty hang-time so the spinning brass shell is clearly visible crossing near the camera!
+      s.w.set((Math.random() > 0.5 ? 1 : -1) * (10 + Math.random() * 5), this.r(12), (Math.random() > 0.5 ? 1 : -1) * (12 + Math.random() * 6));
+    } else {
+      s.v.copy(right).multiplyScalar(2.1 + Math.random() * 0.6).addScaledVector(up, 2.2 + Math.random() * 0.8);
+      s.grav = 9.5;
+      s.w.set(this.r(18), this.r(18), this.r(18));
+    }
     s.m.quaternion.set(Math.random(), Math.random(), Math.random(), Math.random()).normalize();
   }
   update(dt: number) {
     this.smoke.update(dt); this.glow.update(dt);
+    // Fade persistent bloody footprints gently over time
+    for (const b of this.bootDecals) {
+      if (!b.m.visible) continue;
+      b.age += dt;
+      if (b.age >= b.maxAge) { b.m.visible = false; continue; }
+      const fade = 1 - Math.pow(b.age / b.maxAge, 1.6);
+      b.mat.opacity = b.baseOp * fade;
+    }
+    // Expand and fade liquid blood ripples
+    for (const r of this.ripples) {
+      if (!r.m.visible) continue;
+      r.age += dt;
+      const u = r.age / r.dur;
+      if (u >= 1) { r.m.visible = false; continue; }
+      const ease = 1 - (1 - u) * (1 - u);
+      r.m.scale.setScalar(0.18 + ease * r.maxScale);
+      r.mat.opacity = 0.68 * (1 - u) * (1 - u);
+    }
     if (this.shockT < 1) {
       this.shockT = Math.min(1, this.shockT + dt * 5.8);
       this.shockMat.uniforms.uT.value = this.shockT;
@@ -471,11 +598,11 @@ export class FX {
     const q = new THREE.Quaternion(), e = new THREE.Euler();
     for (const s of this.shells) {
       if (s.life <= 0) continue; s.life -= dt;
-      s.v.y -= 16 * dt; s.m.position.addScaledVector(s.v, dt);
+      s.v.y -= s.grav * dt; s.m.position.addScaledVector(s.v, dt);
       e.set(s.w.x * dt, s.w.y * dt, s.w.z * dt); q.setFromEuler(e); s.m.quaternion.premultiply(q);
       if (s.m.position.y < 0.04) {
-        s.m.position.y = 0.04;
-        if (Math.abs(s.v.y) > 1.2 && s.bounces < 3) { this.onShellBounce?.(); }
+        s.m.position.y = 0.04; s.grav = 14;
+        if (Math.abs(s.v.y) > 0.9 && s.bounces < 3) { this.onShellBounce?.(); }
         s.v.y *= -0.35; s.v.x *= 0.55; s.v.z *= 0.55; s.w.multiplyScalar(0.5); s.bounces++;
         if (s.bounces > 3) { s.v.set(0, 0, 0); s.w.set(0, 0, 0); }
       }

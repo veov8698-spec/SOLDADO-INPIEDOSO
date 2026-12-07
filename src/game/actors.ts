@@ -3,7 +3,7 @@ import { clone as skClone } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { Character, HandSpec, PoseIn, aimQ, dirQ, makeHand } from './rig';
 import { buildWeapon, Assets } from './assets';
 import { ATTACKS, READY, newSnap, sampleAttack } from './combat';
-import { clamp, groundHeightAt, lerp, sstep, SHOTGUN_SCALE, SWORD_SCALE } from './config';
+import { clamp, groundHeightAt, inBloodAltarArea, inBloodStream, inOrganicPatch, lerp, sstep, SHOTGUN_SCALE, SWORD_SCALE } from './config';
 import { collideCircle, rayWorld, ray_sphere } from './world';
 import { sfx } from './audio';
 import { FX } from './fx';
@@ -15,7 +15,7 @@ const V3 = THREE.Vector3, Q4 = THREE.Quaternion;
 const RELOAD_DUR = 2.4;
 
 export interface Ctx {
-  fx: FX; input: Input; camYaw: number; aimPoint: THREE.Vector3; enemies: Enemy[]; creature: Creature | null; player: Player; time: number;
+  fx: FX; input: Input; camYaw: number; aimPoint: THREE.Vector3; camPos?: THREE.Vector3; camRight?: THREE.Vector3; camUp?: THREE.Vector3; enemies: Enemy[]; creature: Creature | null; player: Player; time: number;
   hitStop: (t: number) => void; shake: (a: number) => void; camKick: (pitch: number) => void; blastFx: (muzzlePos: THREE.Vector3) => void; dodgeFx?: (pos: THREE.Vector3) => void; msg: (s: string) => void;
 }
 const angDiff = (a: number, b: number) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d; };
@@ -65,6 +65,7 @@ export class Player {
   pose: PoseIn; left: HandSpec = makeHand(); right: HandSpec = makeHand(); gunDirC = new V3(0, 0, 1);
   muzzleLocal: THREE.Vector3; forendLocal: THREE.Vector3;
   prevMuzzle = new V3(); hasPrevMuzzle = false;
+  private bloodySteps = 0;
 
   constructor(a: Assets, public ctxRef: () => Ctx) {
     this.ch = new Character(a.soldier.scene, a.smeta, 1, true, a.locomotion);
@@ -91,11 +92,34 @@ export class Player {
       const c = this.ctxRef();
       // foot world position (update() runs with holder at identity -> rotate/translate manually)
       const fb = this.ch.bones[_f === 'L' ? 'FootL' : 'FootR'], tb = this.ch.bones[_f === 'L' ? 'ToeL' : 'ToeR'];
-      const fp = (tb || fb).getWorldPosition(new V3()).applyAxisAngle(new V3(0, 1, 0), this.yaw).add(this.pos); fp.y = groundHeightAt(fp.x, fp.z) + 0.03;
+      const fp = (tb || fb).getWorldPosition(new V3()).applyAxisAngle(new V3(0, 1, 0), this.yaw).add(this.pos);
+      const baseFloor = groundHeightAt(fp.x, fp.z);
+      fp.y = baseFloor + 0.015;
       const spd = Math.hypot(this.vel.x, this.vel.z);
-      c.fx.footDust(fp, pw, spd, this.vel);
-      // occasional metallic spark where steel boot plate / armor edge scrapes the stone
-      if (Math.random() < (this.sprinting ? 0.34 : this.running ? 0.2 : 0.09)) c.fx.metalSparks(fp.clone().setY(0.05), this.vel.clone().normalize(), 2 + Math.floor(Math.random() * 3), 0.55 + 0.4 * pw);
+
+      const inStream = inBloodStream(fp.x, fp.z);
+      const inAltarPool = inBloodAltarArea(fp.x, fp.z);
+      const inOrganic = inOrganicPatch(fp.x, fp.z);
+
+      if (inStream || inAltarPool) {
+        // Boot splashes into the shallow crimson river / altar blood!
+        c.fx.bloodSplash(fp.clone().setY(baseFloor), pw * (0.9 + Math.min(0.6, spd * 0.12)), this.vel, true);
+        this.bloodySteps = 10;
+      } else if (inOrganic) {
+        // Heavy boot squelches into wet fleshy biomass mound, staining soles crimson!
+        c.fx.bloodSplash(fp.clone().setY(baseFloor + 0.03), pw * 0.72, this.vel, false);
+        this.bloodySteps = Math.max(this.bloodySteps, 7);
+      } else {
+        c.fx.footDust(fp.clone().setY(baseFloor + 0.03), pw, spd, this.vel);
+        if (this.bloodySteps > 0) {
+          c.fx.footprintDecal(fp.clone().setY(baseFloor), this.yaw, _f === 'L' ? -1 : 1, this.bloodySteps / 10);
+          this.bloodySteps--;
+        }
+        // occasional metallic spark where steel boot plate / armor edge scrapes the dry stone
+        if (Math.random() < (this.sprinting ? 0.34 : this.running ? 0.2 : 0.09)) {
+          c.fx.metalSparks(fp.clone().setY(baseFloor + 0.05), this.vel.clone().normalize(), 2 + Math.floor(Math.random() * 3), 0.55 + 0.4 * pw);
+        }
+      }
     };
     this.ch.holder.position.copy(this.pos);
   }
@@ -136,14 +160,24 @@ export class Player {
 
   fire(ctx: Ctx) {
     this.ammo--; this.cooldown = 0.9; this.fireT = 0; this.recoil = 1; this.combatFocusT = 1.65;
-    const m = this.muzzleWorld(), d = this.barrelDir();
+    const m = this.muzzleWorld();
+    // Shoot strictly straight toward the camera's crosshair ray target (zero gait/carry deflection even while walking or running!)
+    const aimDelta = ctx.aimPoint.clone().sub(m);
+    const d = aimDelta.lengthSq() > 0.04 ? aimDelta.normalize() : this.barrelDir();
     ctx.fx.muzzleFlash(m, d); ctx.blastFx(m); sfx.shotgun(); ctx.shake(2.25); ctx.camKick(0.092);
-    this.sched(0.55, () => { const p = this.shotgun.localToWorld(new V3(-0.025, 0.075, 0.14).multiplyScalar(SHOTGUN_SCALE)); const r = new V3(-1, 0.12, 0.08).transformDirection(this.shotgun.matrixWorld); ctx.fx.ejectShell(p, r, new V3(0, 1, 0)); sfx.equip(); });
+    this.sched(0.42, () => {
+      const p = this.shotgun.localToWorld(new V3(-0.025, 0.075, 0.14).multiplyScalar(SHOTGUN_SCALE));
+      const r = new V3(-1, 0.15, 0.10).transformDirection(this.shotgun.matrixWorld);
+      ctx.fx.ejectShell(p, r, new V3(0, 1, 0), ctx.camPos, ctx.camRight, ctx.camUp);
+      sfx.equip();
+    });
     const up = new V3(0, 1, 0), right = new V3().crossVectors(d, up).normalize(), u2 = new V3().crossVectors(right, d).normalize();
     let hitCreature = false, cHitCount = 0;
     const avgHit = new V3();
     for (let i = 0; i < 9; i++) {
-      const ang = Math.random() * Math.PI * 2, rad = Math.sqrt(Math.random()) * 0.055;
+      // Pellet 0 flies dead-straight through the center crosshair; surrounding pellets form a crisp tight pattern
+      const ang = (i / 8) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
+      const rad = i === 0 ? 0 : (0.012 + Math.sqrt(Math.random()) * 0.036);
       const dir = d.clone().addScaledVector(right, Math.cos(ang) * rad).addScaledVector(u2, Math.sin(ang) * rad).normalize();
       let bestT = 60, enemy: Enemy | null = null, hitC = false;
       const hp = new V3(), hitN = dir.clone().negate();
@@ -198,7 +232,7 @@ export class Player {
     const autoStow = (this.running || this.sprinting) && !this.aiming && this.fireT > 0.7 && !this.fireQueued && this.reloadT <= 0;
     this.gunTgt = (this.manualHolster || autoStow) ? 0 : 1;
     const gh0 = this.gunHold;
-    this.gunHold += clamp(this.gunTgt - this.gunHold, -dt * 2.8, dt * 2.8);
+    this.gunHold += clamp(this.gunTgt - this.gunHold, -dt * 3.4, dt * 4.8);
     if ((gh0 === 1) !== (this.gunHold === 1) && (this.gunHold === 0 || gh0 === 0 || this.gunHold === 1 || gh0 === 1)) sfx.equip();
 
     // ----- dodge -----
@@ -214,9 +248,9 @@ export class Player {
     if (inp.pressed('KeyR') && this.reloadT <= 0 && this.ammo < 8 && this.reserve > 0 && !this.dead) { this.startReload(ctx); }
     if (this.reloadT > 0) { this.reloadT -= dt; if (this.reloadT <= 0) { const n = Math.min(8 - this.ammo, this.reserve); this.ammo += n; this.reserve -= n; } }
     const raiseT = (this.aiming || this.fireT < 1.05 || this.fireQueued) && this.reloadT <= 0 && this.gunHold > 0.7 ? 1 : 0;
-    // Smooth weighty raise (feels the heavy steel shotgun lifting cleanly into shooting stance & settling back down)
-    this.raise += clamp(raiseT - this.raise, -dt * 1.9, dt * 4.6);
-    if (this.fireQueued && this.raise > 0.8 && this.cooldown <= 0 && this.reloadT <= 0 && this.gunHold > 0.9) {
+    // Fast crisp aim raise when firing or aiming so arm & shotgun align straight onto target without sluggish lag
+    this.raise += clamp(raiseT - this.raise, -dt * 2.2, dt * 8.5);
+    if (this.fireQueued && this.raise > 0.94 && this.cooldown <= 0 && this.reloadT <= 0 && this.gunHold > 0.92) {
       this.fireQueued = false;
       if (this.ammo > 0) this.fire(ctx); else { sfx.empty(); if (this.reserve > 0) { this.startReload(ctx); } else ctx.msg('Sem munição'); }
     }
@@ -251,8 +285,8 @@ export class Player {
       }
     } else this.turnRate *= Math.exp(-10 * dt);
 
-    // ----- velocity steering -----
-    let top = 1.45; if (this.sprinting) top = 4.4; else if (this.running) top = 2.9; if (this.aiming) top = 1.25;
+    // ----- velocity steering (explosive athletic sprint + grounded boot sink in blood & flesh) -----
+    let top = 1.55; if (this.sprinting) top = 5.95; else if (this.running) top = 3.75; if (this.aiming) top = 1.55;
     if (this.landT > 0.5) top *= 0.4; if (this.stagger > 0 || this.dead) top = 0;
     if (this.dodgeT > 0) {
       this.dodgeT -= dt; const u = 1 - this.dodgeT / 0.58; const sp = lerp(9.5, 1.5, sstep(0, 1, u));
@@ -262,18 +296,20 @@ export class Player {
       // Free-roam: always steer velocity strictly along character's facing boots -> ZERO sideways skating!
       const curSp = Math.hypot(this.vel.x, this.vel.z);
       const wantSp = moving ? top * turnBrake : 0;
-      const rate = wantSp > curSp ? (this.sprinting ? 6.0 : 8.5) : 13.5;
+      const rate = wantSp > curSp ? (this.sprinting ? 8.8 : 10.5) : 14.5;
       const nextSp = curSp + clamp(wantSp - curSp, -rate * dt, rate * dt);
       this.vel.set(Math.sin(this.yaw) * nextSp, 0, Math.cos(this.yaw) * nextSp);
     } else {
       const want = moving ? dir.clone().multiplyScalar(top) : new V3();
-      const delta = want.clone().sub(this.vel).setY(0); const len = delta.length(); const rate = this.grounded ? (want.length() > this.vel.length() ? 8 : 12) : 2.2;
+      const delta = want.clone().sub(this.vel).setY(0); const len = delta.length(); const rate = this.grounded ? (want.length() > this.vel.length() ? 10 : 13) : 2.2;
       if (len > 1e-5) this.vel.addScaledVector(delta, Math.min(1, (rate * dt) / len));
     }
 
     // ----- integrate / collide -----
     this.pos.x += this.vel.x * dt; this.pos.z += this.vel.z * dt;
-    const flY = groundHeightAt(this.pos.x, this.pos.z);
+    const sinkStream = inBloodStream(this.pos.x, this.pos.z) ? 0.088 : inBloodAltarArea(this.pos.x, this.pos.z) ? 0.042 : 0;
+    const sinkOrg = inOrganicPatch(this.pos.x, this.pos.z) ? 0.056 : 0;
+    const flY = groundHeightAt(this.pos.x, this.pos.z) - Math.max(sinkStream, sinkOrg);
     if (!this.grounded) { this.vy -= 24 * dt; this.pos.y += this.vy * dt; if (this.pos.y <= flY) { this.pos.y = flY; const imp = -this.vy; this.vy = 0; this.grounded = true; this.landT = clamp(imp / 9, 0.4, 1); sfx.land(this.landT); ctx.shake(1.1 * this.landT); ctx.fx.dust(this.pos.clone(), 9, 1.9, 0.75); ctx.camKick(-0.03 * this.landT); ctx.fx.decal(this.pos.clone(), new V3(0, 1, 0), 0.7); this.stepEvents += 2; } }
     else { this.pos.y = lerp(this.pos.y, flY, 1 - Math.exp(-18 * dt)); }
     this.landT = Math.max(0, this.landT - dt * 1.9);
@@ -299,12 +335,12 @@ export class Player {
     p.grounded = this.grounded; p.vy = this.vy; p.landT = this.landT; p.crouch = this.stagger > 0 ? 0.05 : 0; p.dodge = this.dodgeT > 0 ? Math.sin(Math.min(1, (1 - this.dodgeT / 0.58) * 1.0) * Math.PI) : 0;
     p.turnRate = this.turnRate; p.stance = 0;
 
-    // Smooth eased aim/shoot pose weight (0 = relaxed heavy low carry, 1 = heroic extended-arm side-lean firing stance!)
-    const ap = sstep(0, 1, this.raise);
+    // Smooth eased aim/shoot pose weight (reaches 1.00 cleanly by raise=0.90 so ZERO carry twist remains when shooting!)
+    const ap = sstep(0, 0.90, this.raise);
     const rg = this.ch; const gp = this.gunWorldPos;
     const toAim = ctx.aimPoint.clone().sub(gp).normalize();
     const dirM = toAim.applyQuaternion(rg.holder.quaternion.clone().invert()); const dirC = dirM.applyQuaternion(rg.chestQ.clone().invert());
-    this.gunDirC.lerp(dirC, 1 - Math.exp(-14 * dt));
+    this.gunDirC.lerp(dirC, 1 - Math.exp(-(strafeLock ? 40 : 18) * dt));
     const aimElev = Math.asin(clamp(this.gunDirC.y, -0.7, 0.7));
 
     p.aiming = strafeLock;
@@ -323,9 +359,9 @@ export class Player {
     // Left arm completely free (no sword)
     this.left.hold = 0;
 
-    // ----- shotgun hand: ONE-HANDED relaxed heavy low carry -> extended-arm firing stance! -----
+    // ----- shotgun hand: ONE-HANDED relaxed heavy low carry -> straight camera-locked extended-arm firing stance! -----
     const heave = Math.sin(this.time * 1.45) * 0.012 + Math.sin(this.time * 2.9) * 0.003;
-    const walkSway = Math.sin(this.ch.phase * Math.PI * 2) * 0.018 * clamp(p.speed / 2.2, 0, 1);
+    const walkSway = Math.sin(this.ch.phase * Math.PI * 2) * 0.018 * clamp(p.speed / 2.2, 0, 1) * (1 - ap);
     const carryO = new V3(
       -0.075 + (this.sprinting ? 0.02 : 0),
       -0.385 + heave + (this.sprinting ? 0.03 : 0),

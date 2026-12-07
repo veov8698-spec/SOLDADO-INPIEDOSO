@@ -14,16 +14,28 @@ const CinematicShader = {
     uHurt: { value: 0 }, uFlash: { value: 0 }, uAimBlur: { value: 0 },
     uBlast: { value: 0 }, uBlastT: { value: 0 }, uHeat: { value: 0 }, uHeatOrigin: { value: new THREE.Vector2(0.5, 0.5) }, uBlastOrigin: { value: new THREE.Vector2(0.54, 0.48) },
     uDodge: { value: 0 }, uDodgeT: { value: 0 }, uDodgeOrigin: { value: new THREE.Vector2(0.35, 0.45) },
+    uVhs: { value: 1 },
   },
   vertexShader: 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
   fragmentShader: `
-    uniform sampler2D tDiffuse; uniform float uBlur,uChroma,uVig,uTime,uGrain,uDistort,uHurt,uFlash,uAimBlur,uBlast,uBlastT,uHeat,uDodge,uDodgeT;
+    uniform sampler2D tDiffuse; uniform float uBlur,uChroma,uVig,uTime,uGrain,uDistort,uHurt,uFlash,uAimBlur,uBlast,uBlastT,uHeat,uDodge,uDodgeT,uVhs;
     uniform vec2 uDir,uBlastOrigin,uHeatOrigin,uDodgeOrigin;
     varying vec2 vUv;
     float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233)))*43758.5453); }
     void main(){
       vec2 c = vUv - 0.5; float r2 = dot(c,c);
       vec2 uv = vUv + c * r2 * uDistort;
+
+      // Eerie VHS analog tracking wobble & horizontal tape jitter when enabled
+      float vhsLineNoise = 0.0;
+      if (uVhs > 0.01) {
+        float barPos = fract(-uTime * 0.14);
+        float barMask = exp(-pow((uv.y - barPos) / 0.032, 2.0));
+        float jit = (h(vec2(floor(uv.y * 220.0), floor(uTime * 22.0))) - 0.5);
+        uv.x += (jit * 0.0028 + barMask * sin(uv.y * 90.0 + uTime * 35.0) * 0.0065) * uVhs;
+        uv.x += sin(uv.y * 12.0 + uTime * 2.4) * 0.0007 * uVhs;
+        vhsLineNoise = barMask * 0.10 + step(0.9965, h(vec2(floor(uv.y * 320.0), floor(uTime * 18.0)))) * 0.25;
+      }
 
       // Armored dodge air-displacement slipstream & refraction wave
       if (uDodge > 0.005) {
@@ -63,15 +75,16 @@ const CinematicShader = {
         uv += vec2(n1, n1 * 0.5 + n2) * 0.0052 * uHeat * plume;
       }
 
-      // Centered subtle motion blur (fixes double-image ghosting when walking forward & turning!)
-      float amt = uBlur * 0.015;
+      // Centered speed-sensitive radial motion blur (sharp center aim, dynamic edge streak on sprint/dodge!)
+      float amt = uBlur * 0.024;
       vec3 col = vec3(0.0);
-      const int N = 5;
+      const int N = 7;
       for(int i=0;i<N;i++){
         float t = float(i)/float(N-1) - 0.5;
-        vec2 off = c * (t * amt * (0.3 + r2 * 3.5)) + uDir * t;
+        vec2 off = c * (t * amt * (0.12 + r2 * 4.2)) + uDir * t;
         vec2 u = uv - off;
-        vec2 ca = c * (uChroma * (0.5 + r2 * 4.5) + blastChroma);
+        vec2 vhsCa = vec2(uVhs * 0.0022, 0.0);
+        vec2 ca = c * (uChroma * (0.5 + r2 * 4.5) + blastChroma) + vhsCa;
         col.r += texture2D(tDiffuse, u + ca).r;
         col.g += texture2D(tDiffuse, u).g;
         col.b += texture2D(tDiffuse, u - ca).b;
@@ -103,8 +116,15 @@ const CinematicShader = {
       col *= vec3(1.01, 0.995, 0.985);
       col += vec3(0.004, 0.003, 0.004) * (1.0 - smoothstep(0.0, 0.5, lum));
       col = mix(col, col * col * (3.0 - 2.0 * min(col, vec3(1.0))), 0.24);
-      col *= 1.0 - (uVig + uAimBlur * 0.14) * smoothstep(0.18, 0.85, r2 * 2.2);
-      col += (h(vUv * 1000.0 + uTime) - 0.5) * uGrain * (0.4 + 0.6 * (1.0 - lum));
+      col *= 1.0 - (uVig + uAimBlur * 0.14 + uVhs * 0.14) * smoothstep(0.18, 0.85, r2 * 2.2);
+      col += (h(vUv * 1000.0 + uTime) - 0.5) * (uGrain + uVhs * 0.036) * (0.4 + 0.6 * (1.0 - lum));
+      if (uVhs > 0.01) {
+        // Subtle macabre VHS scanlines + analog dark lift + tape static speckles
+        float scan = 0.94 + 0.06 * sin(vUv.y * 780.0 + uTime * 8.0);
+        col *= mix(1.0, scan, uVhs);
+        col = mix(col, col * vec3(0.95, 1.01, 0.97) + vec3(0.010, 0.012, 0.011) * (1.0 - smoothstep(0.0, 0.35, lum)), uVhs * 0.8);
+        col += vec3(0.28, 0.28, 0.30) * vhsLineNoise * uVhs;
+      }
       col = mix(col, col * vec3(1.6,0.25,0.2), uHurt * smoothstep(0.1, 0.6, r2 * 2.0));
       col += vec3(1.0,0.58,0.22) * (uFlash * 0.16 + uBlast * 0.05);
       gl_FragColor = vec4(col, 1.0);

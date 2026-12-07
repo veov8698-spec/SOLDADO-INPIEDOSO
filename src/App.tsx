@@ -129,6 +129,11 @@ export default function App() {
           else if (started) { setPaused(false); gameRef.current?.start(); }
           return next;
         });
+      } else if (e.code === 'KeyV') {
+        SETTINGS.vhs = !SETTINGS.vhs;
+        hud.msg = SETTINGS.vhs ? 'Filtro VHS Macabro: ATIVADO' : 'Filtro VHS Macabro: DESATIVADO';
+        hud.msgT = 2.0;
+        setCfgTick((t) => t + 1);
       } else if (e.code === 'Escape' && started) {
         setPaused((prev) => {
           const next = !prev;
@@ -257,7 +262,7 @@ export default function App() {
               <>
                 {!showCfg && (
                   <div className="mt-6 grid grid-cols-2 gap-x-8 gap-y-1.5 text-[12px] text-stone-300">
-                    {[['W A S D', 'Andar livre 360° (frente/lados/ré)'], ['Mouse / Arrastar', 'Câmera 360° livre'], ['Scroll / Setas', 'Zoom / Girar câmera'], ['Shift (segurar)', 'Correr → Sprint'], ['Shift (toque)', 'Esquiva'], ['Espaço', 'Pular'], ['RMB / LMB', 'Mirar / Atirar (1 mão)'], ['R', 'Recarga cinematográfica (1 mão)'], ['X · 2', 'Guardar / sacar escopeta'], ['P / Esc', 'Opções / Pausar']].map(([k, v]) => (
+                    {[['W A S D', 'Andar livre 360° (frente/lados/ré)'], ['Mouse / Arrastar', 'Câmera 360° livre'], ['Scroll / Setas', 'Zoom / Girar câmera'], ['Shift (segurar)', 'Correr → Sprint'], ['Shift (toque)', 'Esquiva'], ['Espaço', 'Pular'], ['RMB / LMB', 'Mirar / Atirar (1 mão)'], ['R', 'Recarga cinematográfica (1 mão)'], ['V', 'Ativar / desativar filtro VHS'], ['P / Esc', 'Opções / Pausar']].map(([k, v]) => (
                       <div key={k} className="flex items-center justify-between gap-2 border-b border-stone-800 py-0.5"><span className="text-amber-200/90">{k}</span><span className="text-stone-400">{v}</span></div>
                     ))}
                   </div>
@@ -284,6 +289,7 @@ export default function App() {
                     <Toggle label="Oclusão ambiente (AO)" k="ao" tick={cfgTick} />
                     <Toggle label="Bloom" k="bloom" tick={cfgTick} />
                     <Toggle label="Sombras" k="shadows" tick={cfgTick} />
+                    <Toggle label="Filtro VHS Macabro" k="vhs" tick={cfgTick} />
                     <Toggle label="Inverter Y" k="invertY" tick={cfgTick} />
                   </div>
                 </div>

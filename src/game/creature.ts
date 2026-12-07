@@ -157,13 +157,36 @@ export class Creature {
     this.rot('Spine', breath * 0.028 - fl * (0.14 + this.hitPitch * 0.04) + tremor, Math.sin(time * 0.55) * 0.010 + fl * 0.09 * this.hitSide, Math.sin(time * 0.72) * 0.012 + fl * 0.08 * this.hitSide);
     this.rot('Chest', breath * 0.032 - fl * 0.19 - tremor * 0.8, Math.sin(time * 0.55 + 0.4) * 0.010 + fl * 0.12 * this.hitSide, Math.sin(time * 0.68 + 1.0) * 0.012 - fl * 0.07 * this.hitSide);
 
-    // 2) Head / UpperJaw + articulated LowerJaw (both jaws open/close & snarl while keeping inverted human hands planted at y=0!)
-    const cycle = Math.sin(time * 1.08) * 0.72 + Math.sin(time * 2.16 - 0.7) * 0.28; // -1 (wide open) .. +1 (closed)
-    const jawPitch = clamp(cycle * 0.135 - 0.015 - prox * 0.045 - twitch * 0.055 - fl * 0.22 - Math.abs(tremor) * 0.7, -0.28, 0.13);
-    const openAmt = clamp(0.06 - jawPitch, 0, 0.34);
-    const lowerPitch = clamp(openAmt * 0.56 + twitch * 0.045 + fl * 0.13 + Math.sin(time * 3.1) * 0.012, -0.04, 0.21);
+    // 2) Head / UpperJaw + articulated LowerJaw (strong physical opening/chewing!) + HumanHead tracking player + trembling HumanArmL/R
+    const cycle = Math.sin(time * 1.15) * 0.72 + Math.sin(time * 2.30 - 0.7) * 0.28; // -1 (wide open) .. +1 (closed)
+    const jawPitch = clamp(cycle * 0.145 - 0.02 - prox * 0.055 - twitch * 0.06 - fl * 0.24 - Math.abs(tremor) * 0.7, -0.32, 0.13);
+    const openAmt = clamp(0.08 - jawPitch, 0, 0.40);
+    const lowerPitch = clamp(0.045 + openAmt * 0.92 + twitch * 0.08 + fl * 0.22 + Math.sin(time * 3.4) * 0.028 + Math.max(0, breath) * 0.035, -0.02, 0.44);
     this.rot('UpperJaw', jawPitch + this.headPitch * 0.75, this.headYaw + fl * 0.18 * this.hitSide + tremor * 0.6, Math.sin(time * 0.62) * 0.018 - fl * 0.11 * this.hitSide);
-    this.rot('LowerJaw', lowerPitch + this.headPitch * 0.22, this.headYaw * 0.55 + fl * 0.10 * this.hitSide - tremor * 0.4, Math.sin(time * 0.78) * 0.014);
+    this.rot('LowerJaw', lowerPitch + this.headPitch * 0.25, this.headYaw * 0.65 + fl * 0.12 * this.hitSide - tremor * 0.5, Math.sin(time * 0.85) * 0.022 + tremor * 0.35);
+
+    // Inverted HumanHead hanging under LowerJaw: actively tracks & stares toward the player with eerie neck roll + tremor
+    const bodyYawErr = clamp(relFull * 0.78, -0.58, 0.58) * gazeOn;
+    const hHeadYaw = clamp(bodyYawErr - this.headYaw * 0.45, -0.46, 0.46) + Math.sin(time * 1.9 + 0.5) * 0.035 + tremor * 0.9;
+    const hHeadPitch = clamp(-lowerPitch * 0.38 + this.headPitch * 1.15 + Math.sin(time * 2.6) * 0.035 - fl * 0.18, -0.34, 0.26);
+    const hHeadRoll = clamp(bodyYawErr * 0.22 + Math.sin(time * 1.35 + 1.1) * 0.065 + fl * 0.14 * this.hitSide, -0.24, 0.24);
+    this.rot('HumanHead', hHeadPitch, hHeadYaw, hHeadRoll);
+
+    // Thin fused upside-down human arms: continuous nervous shudder & spasmodic muscle trembling (palms locked on ground)
+    const nrvBase = 0.35 + 0.65 * prox + fl * 1.35;
+    const tremL1 = Math.sin(time * 27.5) * 0.022 + Math.sin(time * 43.0 + 1.2) * 0.015;
+    const tremL2 = Math.cos(time * 31.0 + 0.4) * 0.020 + Math.sin(time * 19.5 + 2.3) * 0.014;
+    const tremR1 = Math.sin(time * 29.0 + 1.9) * 0.024 + Math.cos(time * 46.5 + 0.7) * 0.016;
+    const tremR2 = Math.cos(time * 33.5 + 2.8) * 0.022 + Math.sin(time * 21.0 + 0.9) * 0.015;
+    const spasm = Math.pow(Math.max(0, Math.sin(time * 4.2 + Math.sin(time * 1.7))), 6) * 0.045;
+    this.rot('HumanArmL',
+      (tremL1 + spasm * 0.6 + Math.sin(time * 1.8) * 0.025) * nrvBase + breath * 0.018,
+      (tremL2 * 0.85) * nrvBase,
+      (Math.sin(time * 36.0) * 0.018 + spasm) * nrvBase);
+    this.rot('HumanArmR',
+      (tremR1 - spasm * 0.5 + Math.cos(time * 1.65) * 0.025) * nrvBase + breath * 0.018,
+      (tremR2 * 0.85) * nrvBase,
+      (Math.cos(time * 38.0 + 1.1) * 0.018 - spasm) * nrvBase);
 
     // 3) Clawed upper arms: calm eerie idle breathing & subtle reaching impulse (anatomically bounded)
     const alertTgt = clamp(1 - (dist - 7.5) / 10.0, 0, 1);

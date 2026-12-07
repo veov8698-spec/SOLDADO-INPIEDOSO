@@ -112,7 +112,7 @@ export class Game {
     this.fx = new FX(this.scene, shellProto);
     this.fx.onShellBounce = () => sfx.shell();
     this.ctx = {
-      fx: this.fx, input: this.input, camYaw: 0, aimPoint: this.aimPoint, enemies: this.enemies, creature: null, player: null as any, time: 0,
+      fx: this.fx, input: this.input, camYaw: 0, aimPoint: this.aimPoint, camPos: this.camPos, camRight: new V3(1, 0, 0), camUp: new V3(0, 1, 0), enemies: this.enemies, creature: null, player: null as any, time: 0,
       hitStop: (t) => { this.hitStopT = Math.max(this.hitStopT, t); },
       shake: (a) => { this.shakeAmt = Math.min(2.8, this.shakeAmt + a * 0.65); },
       camKick: (p) => { this.kickV += p * 11; this.shotFov = Math.min(4.8, this.shotFov + Math.max(0, p) * 44); },
@@ -274,6 +274,11 @@ export class Game {
       if (inp.wheel) this.camDist = clamp(this.camDist + inp.wheel * 0.22, 1.2, 4.2);
     }
     this.ctx.camYaw = this.dbgCam ? this.dbgCam.yaw : this.camYaw; this.ctx.time = this.time;
+    this.camera.updateMatrixWorld();
+    const mE = this.camera.matrixWorld.elements;
+    this.ctx.camPos = this.camera.position;
+    this.ctx.camRight?.set(mE[0], mE[1], mE[2]).normalize();
+    this.ctx.camUp?.set(mE[4], mE[5], mE[6]).normalize();
     // simulation
     P.update(dts, this.ctx);
     sfx.updateLocomotion(dts, Math.hypot(P.vel.x, P.vel.z), P.grounded, P.turnRate);
@@ -293,6 +298,7 @@ export class Game {
     if (this.creature) this.studio.setBlob(1, this.creature.pos.clone().addScaledVector(new V3(Math.sin(this.creature.yaw), 0, Math.cos(this.creature.yaw)), 0.25 * this.creature.scale), 3.9 * this.creature.scale, 0.72);
     this.updateCamera(dt, dts);
     this.post.cine.uniforms.uTime.value = this.time % 100;
+    this.post.cine.uniforms.uVhs.value = SETTINGS.vhs ? 1 : 0;
     this.renderer.info.reset(); this.post.render(dt);
     // hud
     hud.hp = P.hp; hud.stam = P.stam; hud.ammo = P.ammo; hud.reserve = P.reserve; hud.aiming = P.aiming; hud.sprinting = P.sprinting; hud.running = P.running;
@@ -357,14 +363,18 @@ export class Game {
     // Stabilized shake-free camera position & convergent diagonal look ray for reticle accuracy!
     const camPosStable = this.pivot.clone().addScaledVector(f3Base, -dist).addScaledVector(right, offX).add(new V3(0, camYOff, 0));
     const camPos = this.pivot.clone().addScaledVector(f3, -dist).addScaledVector(right, offX).add(new V3(0, camYOff, 0));
-    // walking / running camera motion (dynamic armored footstep bob + camera sway while running!)
+    // walking / running camera motion (dynamic armored footstep bob + realistic shoulder-rig breathing & cadence sway!)
     const gw = P.ch.gaitW, ph = P.ch.phase, run = this.sprintK, runFull = this.runK;
-    const bobY = Math.sin(ph * Math.PI * 4) * (0.018 + 0.032 * runFull) * gw;
-    const bobX = Math.sin(ph * Math.PI * 2) * (0.012 + 0.028 * runFull) * gw;
-    camPos.addScaledVector(right, bobX * (1 - wpnK * 0.45)); camPos.y += bobY * (1 - wpnK * 0.4) + this.bump * 0.058;
-    camPos.addScaledVector(right, P.accel.x * 0.0055).addScaledVector(f3, P.accel.z * 0.004);
+    const t = this.time;
+    const breathCamY = Math.sin(t * 1.45) * 0.0085 + Math.sin(t * 2.9) * 0.0025;
+    const breathCamX = Math.cos(t * 0.92) * 0.0065;
+    const bobY = Math.sin(ph * Math.PI * 4) * (0.018 + 0.036 * runFull + 0.018 * run) * gw;
+    const bobX = Math.sin(ph * Math.PI * 2) * (0.012 + 0.030 * runFull + 0.014 * run) * gw;
+    camPos.addScaledVector(right, (bobX + breathCamX) * (1 - wpnK * 0.45));
+    camPos.y += (bobY + breathCamY) * (1 - wpnK * 0.35) + this.bump * 0.068;
+    camPos.addScaledVector(right, P.accel.x * 0.006).addScaledVector(f3, P.accel.z * 0.005);
     // Heavy shotgun blast camera shake + subtle heavy-armor walking tremor + sprint rumble
-    const sh = (this.shakeAmt + this.walkShake * 0.45 + run * 0.32 + this.dodgeK * 0.2) * SETTINGS.shake, t = this.time;
+    const sh = (this.shakeAmt + this.walkShake * 0.48 + run * 0.42 + this.dodgeK * 0.25) * SETTINGS.shake;
     camPos.x += this.noise(t * 1.4, 1) * 0.032 * sh;
     camPos.y += this.noise(t * 1.4, 7) * 0.032 * sh;
     camPos.z += this.noise(t * 1.4, 13) * 0.018 * sh;
@@ -380,20 +390,20 @@ export class Game {
     const focusLive = this.pivot.clone().addScaledVector(f3, 15.0);
     const look = d ? camPos.clone().addScaledVector(f3, 24) : focusLive;
     cam.lookAt(look);
-    const runRoll = Math.sin(ph * Math.PI * 2) * (0.018 * runFull + 0.006 * run) * gw;
-    const roll = clamp(-P.turnRate * 0.011 - P.accel.x * 0.0018, -0.045, 0.045) - this.diagK * 0.016 + runRoll + this.noise(t * 1.5, 21) * 0.011 * sh;
+    const runRoll = Math.sin(ph * Math.PI * 2) * (0.020 * runFull + 0.010 * run) * gw;
+    const roll = clamp(-P.turnRate * 0.013 - P.accel.x * 0.0022, -0.055, 0.055) - this.diagK * 0.016 + runRoll + this.noise(t * 1.5, 21) * 0.011 * sh + Math.sin(t * 0.72) * 0.003;
     cam.rotateZ(roll * Math.max(0.5, SETTINGS.shake));
     cam.rotateX(this.noise(t * 1.5, 5) * 0.008 * sh);
 
-    // Cinematic dark horror FOV (54° -> 46.5° diagonal weapon immersion keeping hero & gun-arm completely visible!)
-    const fovT = lerp(54, 46.5, Math.max(this.aimK, this.diagK * 0.85)) + this.shotFov + 9 * this.sprintK * SETTINGS.fovEffect + this.dodgeK * 5 * SETTINGS.fovEffect - this.landK * 3;
+    // Cinematic dark horror FOV (54° -> 46.5° diagonal weapon immersion + dynamic high-speed sprint FOV widen!)
+    const fovT = lerp(54, 46.5, Math.max(this.aimK, this.diagK * 0.85)) + this.shotFov + 11.5 * this.sprintK * SETTINGS.fovEffect + 3.5 * this.runK * SETTINGS.fovEffect + this.dodgeK * 5.5 * SETTINGS.fovEffect - this.landK * 3;
     this.fovCur = damp(this.fovCur, fovT, 9, dt); cam.fov = this.fovCur; cam.updateProjectionMatrix();
 
-    // Post-FX: ghost-free centered motion blur + foreground DOF on aim/weapon + shotgun blast shockwave distortion!
+    // Post-FX: ghost-free centered radial speed motion blur + foreground DOF on aim/weapon + shotgun blast shockwave distortion!
     if (!this.hasLastCam) { this.lastYaw = yaw; this.lastPitch = pitch; this.hasLastCam = true; }
     const dyaw = yaw - this.lastYaw, dpitch = pitch - this.lastPitch; this.lastYaw = yaw; this.lastPitch = pitch;
     const u = this.post.cine.uniforms; const mb = SETTINGS.motionBlur;
-    u.uBlur.value = damp(u.uBlur.value, clamp(this.runK * 0.45 + this.sprintK * 0.55 + this.dodgeK * 0.72 + this.landK * 0.2 + this.shakeAmt * 0.18, 0, 1.25) * mb, 11, dt);
+    u.uBlur.value = damp(u.uBlur.value, clamp(this.runK * 0.48 + this.sprintK * 0.88 + this.dodgeK * 0.95 + this.landK * 0.24 + this.shakeAmt * 0.20, 0, 1.45) * mb, 11, dt);
     u.uDistort.value = (this.runK * 0.08 + this.sprintK * 0.09 + this.dodgeK * 0.16 + P.recoil * 0.075) * SETTINGS.fovEffect * Math.min(1, mb + 0.35);
     u.uChroma.value = 0.0006 + this.runK * 0.0008 + this.sprintK * 0.0009 + this.dodgeK * 0.0018 + this.shakeAmt * 0.0014;
     u.uDir.value.set(clamp(dyaw * 0.12 * mb, -0.0028, 0.0028), clamp(-dpitch * 0.12 * mb, -0.0028, 0.0028));

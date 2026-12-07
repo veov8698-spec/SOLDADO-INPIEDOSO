@@ -17,6 +17,31 @@ export function groundHeightAt(x: number, z: number): number {
   return 0;
 }
 
+export const streamCenterZ = (x: number) => Math.sin(x * 0.17) * 2.6 + Math.sin(x * 0.07 + 1.3) * 3 - 0.5;
+export const streamHalfWidth = (x: number) => (0.66 + 0.36 * Math.sin(x * 0.23 + 0.7)) * 2.6;
+export function inBloodStream(x: number, z: number): boolean {
+  if (Math.abs(x - CREATURE_ALTAR.x) <= CREATURE_ALTAR.rx + CREATURE_ALTAR.step * 3 && Math.abs(z - CREATURE_ALTAR.z) <= CREATURE_ALTAR.rz + CREATURE_ALTAR.step * 3) return false;
+  return Math.abs(z - streamCenterZ(x)) < streamHalfWidth(x);
+}
+export const ORGANIC_MOUNDS: [number, number, number][] = [
+  [-6.8, 12.2, 1.75], [6.9, 12.6, 1.85], [-9.4, 9.0, 1.50], [9.8, 8.8, 1.65],
+  [-5.6, 15.8, 1.95], [5.8, 16.0, 1.95], [0.2, 18.8, 2.15], [-12.5, 14.5, 1.7], [12.4, 14.2, 1.75],
+  [-15.2, 3.8, 1.55], [14.8, -2.5, 1.60], [-13.6, -11.5, 1.45], [13.2, -13.0, 1.40],
+  [-7.8, -3.5, 1.20], [8.4, -4.8, 1.25], [-17.5, -6.0, 1.80], [18.0, 4.5, 1.90],
+  [-4.6, 3.8, 1.00], [4.9, 3.3, 1.08], [-10.5, 0.6, 1.35], [10.6, 1.2, 1.30],
+];
+export function inOrganicPatch(x: number, z: number): boolean {
+  for (const [mx, mz, mr] of ORGANIC_MOUNDS) {
+    const dx = x - mx, dz = z - mz;
+    if (dx * dx + dz * dz < (mr * 1.15) * (mr * 1.15)) return true;
+  }
+  return false;
+}
+export function inBloodAltarArea(x: number, z: number): boolean {
+  const dx = x - CREATURE_ALTAR.x, dz = z - (CREATURE_ALTAR.z - 0.5);
+  return (dx * dx) / (4.4 * 4.4) + (dz * dz) / (3.8 * 3.8) < 1;
+}
+
 export const BRICK_PILLARS: { x: number; z: number; hw: number; h: number; broken?: boolean; tilt?: number }[] = [
   { x: -8.6, z: -2.4, hw: 0.72, h: 6.8 },
   { x: 9.4, z: 0.8, hw: 0.72, h: 4.4, broken: true, tilt: 0.04 },
@@ -97,6 +122,7 @@ export const SETTINGS = {
   ao: true,
   bloom: true,
   shadows: true,
+  vhs: true,
   invertY: false,
 };
 export type Settings = typeof SETTINGS;

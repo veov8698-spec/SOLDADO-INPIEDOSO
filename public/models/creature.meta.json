@@ -28,6 +28,9 @@
     "TentTipR",
     "TentMid",
     "TentMidTip",
-    "LowerJaw"
+    "LowerJaw",
+    "HumanHead",
+    "HumanArmL",
+    "HumanArmR"
   ]
 }

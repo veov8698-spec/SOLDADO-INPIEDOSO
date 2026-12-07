@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { asset, BRICK_PILLARS, CREATURE_ALTAR, OBSTACLES, ROOM, TORCHES } from './config';
+import { asset, BRICK_PILLARS, CREATURE_ALTAR, OBSTACLES, ORGANIC_MOUNDS, ROOM, TORCHES } from './config';
 
 // ---------------------------------------------------------------------------------------------
 //  Organic cavern sanctuary: real CC0 rock/mud/moss/organic PBR maps, flesh mounds, slime pools, bubbles
@@ -540,16 +540,9 @@ export class Studio {
       mkSmoothOrganicGeo(79, 0.36, 1.30, 0.82),
     ];
 
-    // Organic biomass & flesh clusters around the cavern, creature altar perimeter, and pillar bases
-    const moundSpots: [number, number, number][] = [
-      [-6.8, 12.2, 1.75], [6.9, 12.6, 1.85], [-9.4, 9.0, 1.50], [9.8, 8.8, 1.65],
-      [-5.6, 15.8, 1.95], [5.8, 16.0, 1.95], [0.2, 18.8, 2.15], [-12.5, 14.5, 1.7], [12.4, 14.2, 1.75],
-      [-15.2, 3.8, 1.55], [14.8, -2.5, 1.60], [-13.6, -11.5, 1.45], [13.2, -13.0, 1.40],
-      [-7.8, -3.5, 1.20], [8.4, -4.8, 1.25], [-17.5, -6.0, 1.80], [18.0, 4.5, 1.90],
-      [-4.6, 3.8, 1.00], [4.9, 3.3, 1.08], [-10.5, 0.6, 1.35], [10.6, 1.2, 1.30],
-    ];
+    // Organic biomass & flesh clusters (synchronized 1:1 with ORGANIC_MOUNDS for foot sinking & bloody footprint staining!)
     const poolZones: [number, number, number][] = [];
-    moundSpots.forEach(([mx, mz, ms], idx) => {
+    ORGANIC_MOUNDS.forEach(([mx, mz, ms], idx) => {
       const m = new THREE.Mesh(organicGeos[idx % organicGeos.length], idx % 3 === 0 ? goreMossMat : fleshMat);
       m.position.set(mx, -0.02, mz);
       m.rotation.y = hash2(idx, 2, 19) * Math.PI * 2;
