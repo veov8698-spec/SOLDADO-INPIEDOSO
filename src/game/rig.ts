@@ -84,6 +84,7 @@ function collideCapsule(p: THREE.Vector3, pp: THREE.Vector3, a: THREE.Vector3, b
 
 class Cloth {
   cols: number; rows: number;
+  prefix: string; parentName: string; front: boolean;
   bones: THREE.Bone[][] = []; restM: THREE.Vector3[][] = []; restOff: THREE.Vector3[][] = []; restDir: THREE.Vector3[][] = [];
   restLen: number[][] = []; latLen: number[][] = [];
   P: THREE.Vector3[][] = []; Pp: THREE.Vector3[][] = []; init = false; t = 0;
@@ -91,17 +92,21 @@ class Cloth {
     hips: new V3(), spine: new V3(),
     tl: new V3(), sl: new V3(), fl: new V3(),
     tr: new V3(), sr: new V3(), fr: new V3(),
-    back: new V3(),
+    back: new V3(), frontDir: new V3(),
+    groinA: new V3(), groinB: new V3(),
   };
 
   constructor(meta: any, public ch: Character) {
     this.cols = meta.cols; this.rows = meta.rows;
-    const chestRest = ch.restWP.Chest;
+    this.prefix = meta.name || 'Cape';
+    this.parentName = meta.parent || 'Chest';
+    this.front = Boolean(meta.front);
+    const anchorRest = ch.restWP[this.parentName] || ch.restWP.Chest;
     for (let c = 0; c < this.cols; c++) {
       this.bones.push([]); this.restM.push([]); this.restOff.push([]); this.restDir.push([]); this.P.push([]); this.Pp.push([]); this.restLen.push([]); this.latLen.push([]);
       for (let r = 0; r < this.rows; r++) {
-        this.bones[c].push(ch.bones[`Cape_c${c}_r${r}`]);
-        const p = new V3().fromArray(meta.particles[c][r]); this.restM[c].push(p); this.restOff[c].push(p.clone().sub(chestRest));
+        this.bones[c].push(ch.bones[`${this.prefix}_c${c}_r${r}`]);
+        const p = new V3().fromArray(meta.particles[c][r]); this.restM[c].push(p); this.restOff[c].push(p.clone().sub(anchorRest));
         this.P[c].push(new V3()); this.Pp[c].push(new V3());
       }
       for (let r = 0; r < this.rows; r++) {
@@ -113,19 +118,20 @@ class Cloth {
     for (let c = 0; c < this.cols - 1; c++) for (let r = 0; r < this.rows; r++) this.latLen[c].push(this.restM[c][r].distanceTo(this.restM[c + 1][r]) * ch.k);
   }
 
-  /** Rest drape position in world space, shifted slightly outward (-Z) so cape drapes cleanly OVER the waist-holstered shotgun without clipping! */
-  followWorld(c: number, r: number, chestPos: THREE.Vector3, chestQ: THREE.Quaternion, hm: THREE.Matrix4, out: THREE.Vector3) {
+  /** Rest drape position in world space, shifted slightly outward so cloth never clips/sticks into armor meshes */
+  followWorld(c: number, r: number, anchorPos: THREE.Vector3, anchorQ: THREE.Quaternion, hm: THREE.Matrix4, out: THREE.Vector3) {
     const rf = r / (this.rows - 1);
     out.copy(this.restOff[c][r]);
-    out.z -= 0.026 + 0.042 * rf;
-    return out.applyQuaternion(chestQ).add(chestPos).multiplyScalar(this.ch.k).applyMatrix4(hm);
+    if (this.front) out.z += 0.015 + 0.034 * rf;
+    else out.z -= 0.026 + 0.042 * rf;
+    return out.applyQuaternion(anchorQ).add(anchorPos).multiplyScalar(this.ch.k).applyMatrix4(hm);
   }
 
-  step(dt: number, speed: number, turnRate: number, chestPos: THREE.Vector3, chestQ: THREE.Quaternion, chestWQ: THREE.Quaternion, hm: THREE.Matrix4) {
+  step(dt: number, speed: number, turnRate: number, anchorPos: THREE.Vector3, anchorQ: THREE.Quaternion, anchorWQ: THREE.Quaternion, hm: THREE.Matrix4) {
     const hInv = hm.clone().invert(); const k = this.ch.k;
     const f = new V3();
     if (!this.init) {
-      for (let c = 0; c < this.cols; c++) for (let r = 0; r < this.rows; r++) { this.followWorld(c, r, chestPos, chestQ, hm, this.P[c][r]); this.Pp[c][r].copy(this.P[c][r]); }
+      for (let c = 0; c < this.cols; c++) for (let r = 0; r < this.rows; r++) { this.followWorld(c, r, anchorPos, anchorQ, hm, this.P[c][r]); this.Pp[c][r].copy(this.P[c][r]); }
       this.init = true;
     }
 
@@ -136,34 +142,40 @@ class Cloth {
     B.Spine.getWorldPosition(cp.spine);
     B.ThighL.getWorldPosition(cp.tl); B.ShinL.getWorldPosition(cp.sl); B.FootL.getWorldPosition(cp.fl);
     B.ThighR.getWorldPosition(cp.tr); B.ShinR.getWorldPosition(cp.sr); B.FootR.getWorldPosition(cp.fr);
-    // Character world backward direction (-Z of holder)
     cp.back.set(0, 0, -1).transformDirection(hm).normalize();
+    cp.frontDir.copy(cp.back).negate();
+    const outDir = this.front ? cp.frontDir : cp.back;
+
+    // Front groin/pelvis armor guard capsule so front tabard glides smoothly forward & never sinks into pelvis/thigh armor
+    cp.groinA.copy(cp.hips).addScaledVector(cp.frontDir, 0.032 * k);
+    cp.groinB.copy(cp.hips).add(new V3(0, -0.14 * k, 0)).addScaledVector(cp.frontDir, 0.025 * k);
 
     const sub = 4, h = Math.min(dt, 1 / 30) / sub; this.t += dt;
     const flare = clamp(speed / 4.4, 0, 1);
-    const invChestQ = chestQ.clone().invert();
-    const rPelvis = 0.16 * k, rThigh = 0.12 * k, rShin = 0.10 * k;
-    // Waist holster accessory capsule (always present) + holstered shotgun capsule (active whenever gun sits in holster!)
-    const hc = this.ch.holCap; const holOn = hc.on; const rHol = hc.r * k;
+    const invAnchorQ = anchorQ.clone().invert();
+    const rPelvis = 0.16 * k, rGroin = 0.118 * k;
+    const rThigh = (this.front ? 0.136 : 0.12) * k, rShin = (this.front ? 0.106 : 0.10) * k;
+    // Waist holster accessory capsule + holstered shotgun capsule (used by back cape)
+    const hc = this.ch.holCap; const holOn = !this.front && hc.on; const rHol = hc.r * k;
     const holA = new V3().copy(hc.a).applyQuaternion(this.ch.hipsFrameQ).add(this.ch.hipsFrameP).multiplyScalar(k).applyMatrix4(hm);
     const holB = new V3().copy(hc.b).applyQuaternion(this.ch.hipsFrameQ).add(this.ch.hipsFrameP).multiplyScalar(k).applyMatrix4(hm);
-    const gc = this.ch.gunCap; const gunOn = gc.on && this.ch.gunHolstered; const rGun = gc.r * k;
+    const gc = this.ch.gunCap; const gunOn = !this.front && gc.on && this.ch.gunHolstered; const rGun = gc.r * k;
     const gunA = T.v4.copy(gc.a).applyQuaternion(this.ch.hipsFrameQ).add(this.ch.hipsFrameP).multiplyScalar(k).applyMatrix4(hm).clone();
     const gunB = T.v5.copy(gc.b).applyQuaternion(this.ch.hipsFrameQ).add(this.ch.hipsFrameP).multiplyScalar(k).applyMatrix4(hm).clone();
-    const maxStep = 0.048 * k; // fluid supple fabric motion while preventing recoil explosions!
-    // Organic world-space atmospheric breeze with shifting gusts (keeps cape softly billowing even while idle!)
+    const maxStep = (this.front ? 0.038 : 0.048) * k;
+    // Organic world-space atmospheric breeze with shifting gusts
     const windAng = Math.sin(this.t * 0.27) * 0.72 + 0.55;
     const gust = 0.72 + 0.34 * Math.sin(this.t * 0.85) + 0.24 * Math.sin(this.t * 2.15 + 1.1);
     const windWx = Math.sin(windAng), windWz = Math.cos(windAng);
     const rightW = T.v1.set(1, 0, 0).transformDirection(hm);
-    // Project ambient breeze onto cape back (clamped positive so wind never pushes cape into back armor!) & side
-    const windBack = Math.max(0.32, windWx * cp.back.x + windWz * cp.back.z);
+    const windOut = Math.max(this.front ? 0.18 : 0.32, windWx * outDir.x + windWz * outDir.z);
     const windSide = windWx * rightW.x + windWz * rightW.z;
+    const strideSway = this.front && speed > 0.2 ? Math.sin(this.ch.phase * Math.PI * 2) * flare : 0;
 
     for (let s = 0; s < sub; s++) {
-      // Row 0 pinned cleanly at shoulder clasp (just behind armor)
+      // Row 0 pinned cleanly at attachment clasp
       for (let c = 0; c < this.cols; c++) {
-        this.followWorld(c, 0, chestPos, chestQ, hm, this.P[c][0]);
+        this.followWorld(c, 0, anchorPos, anchorQ, hm, this.P[c][0]);
         this.Pp[c][0].copy(this.P[c][0]);
       }
 
@@ -175,30 +187,46 @@ class Cloth {
         pp.copy(p);
         const rf = r / (this.rows - 1);
         const sideN = (c / (this.cols - 1) - 0.5) * 2;
-        // Independent supple multi-frequency cloth waves + organic hem ripples across every column/row
-        const wave = Math.sin(this.t * 2.85 - r * 1.45 + c * 1.05) * 0.62
-          + Math.sin(this.t * 1.4 - r * 0.85 - c * 1.25) * 0.38;
-        const flutter = Math.sin(this.t * 5.0 - r * 2.0 + c * 1.65) * 0.42 * rf;
-        const windAmp = (2.15 + 3.6 * flare) * (0.28 + 0.72 * rf) * gust;
-        this.followWorld(c, r, chestPos, chestQ, hm, f);
-        // Supple, soft, fluid cloth: near-zero rest-pose tether on lower cape so fabric bends, folds & flows freely!
-        const damping = 0.968;
-        const gy = -9.8 * (1 - 0.34 * flare * rf);
-        const sk = 0.95 * Math.pow(1 - rf, 2.2);
-        const trail = (0.65 + 4.8 * flare * flare) * rf;
-        const turnSway = clamp(turnRate, -2.8, 2.8) * 1.15 * rf;
-        const backPush = trail + (windBack * 0.88 + (wave + flutter) * 0.85) * windAmp;
-        const sidePush = turnSway + (windSide * 0.85 + wave * 0.58 * sideN + flutter * 0.55) * windAmp;
-        const liftUp = (0.42 * gust + 0.55 * flare + wave * 0.48) * rf * 1.55;
-        const ax = (f.x - p.x) * sk + cp.back.x * backPush + rightW.x * sidePush;
-        const ay = gy + liftUp + (f.y - p.y) * sk * 0.12;
-        const az = (f.z - p.z) * sk + cp.back.z * backPush + rightW.z * sidePush;
-        p.x += vx * damping + ax * h * h;
-        p.y += vy * damping + ay * h * h;
-        p.z += vz * damping + az * h * h;
+        const wave = Math.sin(this.t * (this.front ? 3.25 : 2.85) - r * 1.45 + c * 1.15) * 0.62
+          + Math.sin(this.t * 1.45 - r * 0.85 - c * 1.25) * 0.38;
+        const flutter = Math.sin(this.t * (this.front ? 5.6 : 5.0) - r * 2.0 + c * 1.65) * 0.42 * rf;
+        this.followWorld(c, r, anchorPos, anchorQ, hm, f);
+        if (this.front) {
+          // Supple front tabard physics: gentle breeze + leg-kick outward billow + gravity drape (never sticks!)
+          const damping = 0.956;
+          const windAmp = (1.35 + 2.35 * flare) * (0.24 + 0.76 * rf) * gust;
+          const gy = -11.4 * (1 - 0.18 * flare * rf);
+          const sk = 1.6 * Math.pow(1 - rf, 1.8);
+          const turnSway = -clamp(turnRate, -2.8, 2.8) * 1.05 * rf;
+          const outPush = (0.35 + 1.95 * flare * rf) * rf + (windOut * 0.68 + Math.max(-0.18, wave * 0.55 + flutter * 0.55)) * windAmp + Math.abs(strideSway) * 1.85 * rf;
+          const sidePush = turnSway + strideSway * 1.35 * rf + (windSide * 0.92 + wave * 0.58 * sideN + flutter * 0.52) * windAmp;
+          const liftUp = (0.22 * gust + 0.95 * flare + Math.max(0, wave) * 0.32) * rf;
+          const ax = (f.x - p.x) * sk + outDir.x * outPush + rightW.x * sidePush;
+          const ay = gy + liftUp + (f.y - p.y) * sk * 0.16;
+          const az = (f.z - p.z) * sk + outDir.z * outPush + rightW.z * sidePush;
+          p.x += vx * damping + ax * h * h;
+          p.y += vy * damping + ay * h * h;
+          p.z += vz * damping + az * h * h;
+        } else {
+          const windAmp = (2.15 + 3.6 * flare) * (0.28 + 0.72 * rf) * gust;
+          const damping = 0.968;
+          const gy = -9.8 * (1 - 0.34 * flare * rf);
+          const sk = 0.95 * Math.pow(1 - rf, 2.2);
+          const trail = (0.65 + 4.8 * flare * flare) * rf;
+          const turnSway = clamp(turnRate, -2.8, 2.8) * 1.15 * rf;
+          const backPush = trail + (windOut * 0.88 + (wave + flutter) * 0.85) * windAmp;
+          const sidePush = turnSway + (windSide * 0.85 + wave * 0.58 * sideN + flutter * 0.55) * windAmp;
+          const liftUp = (0.42 * gust + 0.55 * flare + wave * 0.48) * rf * 1.55;
+          const ax = (f.x - p.x) * sk + cp.back.x * backPush + rightW.x * sidePush;
+          const ay = gy + liftUp + (f.y - p.y) * sk * 0.12;
+          const az = (f.z - p.z) * sk + cp.back.z * backPush + rightW.z * sidePush;
+          p.x += vx * damping + ax * h * h;
+          p.y += vy * damping + ay * h * h;
+          p.z += vz * damping + az * h * h;
+        }
       }
 
-      // Distance + collision constraints (soft lateral flex so cape folds & pleats like real soft cloth instead of a stiff board!)
+      // Distance + collision constraints
       for (let it = 0; it < 4; it++) {
         for (let c = 0; c < this.cols; c++) for (let r = 1; r < this.rows; r++) {
           const a = this.P[c][r - 1], b = this.P[c][r];
@@ -214,31 +242,47 @@ class Cloth {
           const diff = (l - rest) / l;
           if (l > rest * 1.14 || l < rest * 0.78) { a.addScaledVector(d, diff * 0.14); b.addScaledVector(d, -diff * 0.14); }
         }
-        // Back-armor plane constraint + Pelvis/Thigh/Shin capsule colliders (with Verlet impulse bleed!)
+        // Armor-plane constraint + Pelvis/Thigh/Shin capsule colliders (with Verlet impulse bleed!)
         for (let c = 0; c < this.cols; c++) for (let r = 1; r < this.rows; r++) {
           const p = this.P[c][r], pp = this.Pp[c][r];
           const rf = r / (this.rows - 1);
           const pm = T.v2.copy(p).applyMatrix4(hInv).divideScalar(k);
-          const loc = T.v3.copy(pm).sub(chestPos).applyQuaternion(invChestQ);
-          const lim = this.restOff[c][r].z - 0.012 - 0.016 * rf;
-          if (loc.z > lim) {
-            const ox = p.x, oy = p.y, oz = p.z;
-            loc.z = lim;
-            pm.copy(loc).applyQuaternion(chestQ).add(chestPos);
-            p.copy(pm).multiplyScalar(k).applyMatrix4(hm);
-            pp.x += (p.x - ox) * 0.75; pp.y += (p.y - oy) * 0.75; pp.z += (p.z - oz) * 0.75;
+          const loc = T.v3.copy(pm).sub(anchorPos).applyQuaternion(invAnchorQ);
+          if (this.front) {
+            const lim = this.restOff[c][r].z + 0.008 + 0.018 * rf;
+            if (loc.z < lim) {
+              const ox = p.x, oy = p.y, oz = p.z;
+              loc.z = lim;
+              pm.copy(loc).applyQuaternion(anchorQ).add(anchorPos);
+              p.copy(pm).multiplyScalar(k).applyMatrix4(hm);
+              pp.x += (p.x - ox) * 0.75; pp.y += (p.y - oy) * 0.75; pp.z += (p.z - oz) * 0.75;
+            }
+            collideCapsule(p, pp, cp.groinA, cp.groinB, rGroin, outDir);
+            collideCapsule(p, pp, cp.tl, cp.sl, rThigh, outDir);
+            collideCapsule(p, pp, cp.tr, cp.sr, rThigh, outDir);
+            collideCapsule(p, pp, cp.sl, cp.fl, rShin, outDir);
+            collideCapsule(p, pp, cp.sr, cp.fr, rShin, outDir);
+          } else {
+            const lim = this.restOff[c][r].z - 0.012 - 0.016 * rf;
+            if (loc.z > lim) {
+              const ox = p.x, oy = p.y, oz = p.z;
+              loc.z = lim;
+              pm.copy(loc).applyQuaternion(anchorQ).add(anchorPos);
+              p.copy(pm).multiplyScalar(k).applyMatrix4(hm);
+              pp.x += (p.x - ox) * 0.75; pp.y += (p.y - oy) * 0.75; pp.z += (p.z - oz) * 0.75;
+            }
+            collideCapsule(p, pp, cp.hips, cp.spine, rPelvis, outDir);
+            if (holOn) collideCapsule(p, pp, holA, holB, rHol, outDir);
+            if (gunOn) collideCapsule(p, pp, gunA, gunB, rGun, outDir);
+            collideCapsule(p, pp, cp.tl, cp.sl, rThigh, outDir);
+            collideCapsule(p, pp, cp.tr, cp.sr, rThigh, outDir);
+            collideCapsule(p, pp, cp.sl, cp.fl, rShin, outDir);
+            collideCapsule(p, pp, cp.sr, cp.fr, rShin, outDir);
           }
-          collideCapsule(p, pp, cp.hips, cp.spine, rPelvis, cp.back);
-          if (holOn) collideCapsule(p, pp, holA, holB, rHol, cp.back);
-          if (gunOn) collideCapsule(p, pp, gunA, gunB, rGun, cp.back);
-          collideCapsule(p, pp, cp.tl, cp.sl, rThigh, cp.back);
-          collideCapsule(p, pp, cp.tr, cp.sr, rThigh, cp.back);
-          collideCapsule(p, pp, cp.sl, cp.fl, rShin, cp.back);
-          collideCapsule(p, pp, cp.sr, cp.fr, rShin, cp.back);
           if (p.y < 0.04) { p.y = 0.04; if (pp.y < 0.04) pp.y = 0.04; }
         }
-        // Mid-segment capsule checks so cloth spans between rows drape cleanly OVER holster + holstered weapon without chord clipping!
-        if (holOn || gunOn) {
+        // Mid-segment capsule checks so cloth spans between rows drape cleanly over thighs/pelvis/holster without chord clipping!
+        if (this.front || holOn || gunOn) {
           for (let c = 0; c < this.cols; c++) for (let r = 1; r < this.rows; r++) {
             const aP = this.P[c][r - 1], bP = this.P[c][r];
             const apP = this.Pp[c][r - 1], bpP = this.Pp[c][r];
@@ -252,8 +296,8 @@ class Cloth {
                 const df = T.v5.copy(mP).sub(cl);
                 const dist = df.length();
                 if (dist < capR) {
-                  if (dist > 1e-4) df.divideScalar(dist); else df.copy(cp.back);
-                  if (df.dot(cp.back) < 0.3) df.addScaledVector(cp.back, 0.75).normalize();
+                  if (dist > 1e-4) df.divideScalar(dist); else df.copy(outDir);
+                  if (df.dot(outDir) < 0.3) df.addScaledVector(outDir, 0.75).normalize();
                   const push = capR - dist;
                   const wA0 = r - 1 === 0 ? 0 : 1 - frac;
                   const wSum = wA0 + frac || 1;
@@ -263,8 +307,14 @@ class Cloth {
                   mP.copy(aP).lerp(bP, frac);
                 }
               };
-              if (holOn) pushSpan(holA, holB, rHol);
-              if (gunOn) pushSpan(gunA, gunB, rGun);
+              if (this.front) {
+                pushSpan(cp.groinA, cp.groinB, rGroin);
+                pushSpan(cp.tl, cp.sl, rThigh);
+                pushSpan(cp.tr, cp.sr, rThigh);
+              } else {
+                if (holOn) pushSpan(holA, holB, rHol);
+                if (gunOn) pushSpan(gunA, gunB, rGun);
+              }
             }
           }
         }
@@ -274,12 +324,12 @@ class Cloth {
     // Write bone rotations (model frame)
     const prevQ = T.q1, q = T.q2, pq = T.q3;
     for (let c = 0; c < this.cols; c++) {
-      pq.copy(chestWQ);
+      pq.copy(anchorWQ);
       for (let r = 0; r < this.rows; r++) {
         const a = T.v1.copy(this.P[c][Math.min(r, this.rows - 2)]).applyMatrix4(hInv);
         const b = T.v2.copy(this.P[c][Math.min(r + 1, this.rows - 1)]).applyMatrix4(hInv);
         const dir = b.sub(a).normalize();
-        q.setFromUnitVectors(this.restDir[c][r], dir).multiply(this.ch.restWQ[`Cape_c${c}_r${r}`]);
+        q.setFromUnitVectors(this.restDir[c][r], dir).multiply(this.ch.restWQ[`${this.prefix}_c${c}_r${r}`]);
         const bone = this.bones[c][r]; bone.quaternion.copy(prevQ.copy(pq).invert().multiply(q));
         pq.copy(q);
       }
@@ -490,6 +540,7 @@ export class Character {
   hipsParentQ = new Q4();
   lods: THREE.SkinnedMesh[] = []; lodIndex = -1;
   cloth: Cloth | null = null;
+  tabard: Cloth | null = null;
   loco: LocoMixer | null = null;
   delta: Record<string, THREE.Quaternion> = {};
   phase = 0; gaitW = 0; time = 0;
@@ -541,6 +592,7 @@ export class Character {
     this.leftForendQ.setFromUnitVectors(dL, wantL).multiply(this.restWQ.HandL);
 
     if (useCloth && meta?.cape && this.bones.Cape_c0_r0) this.cloth = new Cloth(meta.cape, this);
+    if (useCloth && meta?.tabard && this.bones.Tabard_c0_r0) this.tabard = new Cloth(meta.tabard, this);
     if (locoData?.clips) this.loco = new LocoMixer(locoData);
     this.setLOD(0);
   }
@@ -894,10 +946,11 @@ export class Character {
       this.placeLeftForend(p.twoHandGun, p.forendLocal);
     }
 
-    // Restore holder world transform, run fixed non-sticking cape physics + capsule collisions!
+    // Restore holder world transform, run fixed non-sticking cape & front tabard physics + capsule collisions!
     this.holder.position.copy(hp); this.holder.quaternion.copy(hq); this.holder.updateMatrix();
     this.holder.updateMatrixWorld(true);
     if (this.cloth) this.cloth.step(dt, sp, p.turnRate, this.chestPos, this.chestQ, this.chestWQ, this.holder.matrix);
+    if (this.tabard) this.tabard.step(dt, sp, p.turnRate, this.hipsFrameP, this.hipsFrameQ, this.bones.Hips.getWorldQuaternion(T.q1), this.holder.matrix);
     this.holder.updateMatrixWorld(true);
   }
 }

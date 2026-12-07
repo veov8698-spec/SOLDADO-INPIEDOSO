@@ -42,7 +42,7 @@ export const hud = {
 export class Game {
   renderer: THREE.WebGLRenderer; scene = new THREE.Scene(); camera: THREE.PerspectiveCamera;
   studio!: Studio; fx!: FX; post!: Post; input: Input; player!: Player; enemies: Enemy[] = []; creature: Creature | null = null; assets!: Assets; ctx!: Ctx;
-  camYaw = 0; camPitch = 0.13; camDist = 2.0; pivot = new V3(0, 1.84, -9); camPos = new V3(); aimK = 0; sprintK = 0; dodgeK = 0; fovCur = 54; shotFov = 0;
+  camYaw = 0; camPitch = 0.13; camDist = 2.0; pivot = new V3(0, 1.84, -9); camPos = new V3(); aimK = 0; diagK = 0; sprintK = 0; dodgeK = 0; fovCur = 54; shotFov = 0;
   hitStopT = 0; shakeAmt = 0; walkShake = 0; kickV = 0; kick = 0; bump = 0; bumpV = 0; lastSteps = 0; lastYaw = 0; lastPitch = 0; hasLastCam = false; landK = 0;
   blast = 0; blastT = 0; blastWorld = new V3();
   active = false; last = 0; time = 0; running = false; fpsAcc = 0; fpsN = 0;
@@ -305,8 +305,10 @@ export class Game {
 
   updateCamera(dt: number, dts: number) {
     const P = this.player, cam = this.camera, d = this.dbgCam;
-    const isAimOrFire = P.aiming || P.raise > 0.45 && P.fireT < 0.95;
-    this.aimK = damp(this.aimK, isAimOrFire ? 1 : 0, isAimOrFire ? 7.5 : 5.5, dt);
+    const isAimOrFire = P.aiming || (P.raise > 0.4 && P.fireT < 1.15);
+    this.aimK = damp(this.aimK, isAimOrFire ? 1 : 0, isAimOrFire ? 7.5 : 5.2, dt);
+    const diagTarget = P.aiming ? 1 : P.combatFocusT > 0 ? clamp(P.combatFocusT / 0.85, 0.45, 0.94) : P.raise > 0.22 ? 0.82 : P.reloadT > 0 ? 0.65 : 0;
+    this.diagK = damp(this.diagK, diagTarget, diagTarget > this.diagK ? 7.2 : 4.2, dt);
     const spN = Math.hypot(P.vel.x, P.vel.z);
     this.sprintK = damp(this.sprintK, P.sprinting ? 1 : P.running ? 0.28 : 0, 3.2, dt);
     this.dodgeK = damp(this.dodgeK, P.dodgeT > 0 ? 1 : 0, 10, dt);
@@ -328,15 +330,17 @@ export class Game {
     const yaw = d ? d.yaw : this.camYaw;
     const basePitch = d ? d.pitch : this.camPitch;
     const pitch = basePitch + this.kick * 0.55;
-    // Closer cinematic over-the-shoulder proximity behind the soldier (soldier stays cleanly to the left-rear behind the reticle!)
-    const baseDist = d ? d.dist : lerp(this.camDist, Math.min(this.camDist, 1.5), this.aimK);
-    const dist = baseDist - this.sprintK * 0.10 + P.landT * 0.12;
+    // Cinematic diagonal over-the-shoulder camera: glides diagonally right & forward when using/aiming/firing the shotgun!
+    const wpnK = Math.max(this.aimK, this.diagK);
+    const baseDist = d ? d.dist : lerp(this.camDist, Math.min(this.camDist, 1.24), wpnK);
+    const dist = baseDist - this.sprintK * 0.10 + P.landT * 0.12 - this.aimK * 0.06;
     const sideBase = clamp(this.camDist * 0.34, 0.5, 0.9);
-    const offX = d ? d.offX : lerp(sideBase, 0.86, this.aimK);
+    const offX = d ? d.offX : lerp(sideBase, 1.28, this.diagK) + this.aimK * 0.08;
+    const camYOff = lerp(0.14, 0.04, this.diagK);
 
-    // Pivot follows smoothly behind his upper torso/shoulder
-    const target = d?.target ? d.target.clone() : P.pos.clone().add(new V3(0, (d ? d.h : 1.76) - this.aimK * 0.06 - this.landK * 0.35 - P.dodgeT * 0.3, 0));
-    const lam = d ? 40 : lerp(9.5, 5.2, clamp(spN / 5 + this.dodgeK, 0, 1)) + this.aimK * 4;
+    // Pivot tracks shoulder height with subtle low-angle cinematic drop when diagonal framing engages
+    const target = d?.target ? d.target.clone() : P.pos.clone().add(new V3(0, (d ? d.h : 1.74) - this.diagK * 0.10 - this.landK * 0.35 - P.dodgeT * 0.3, 0));
+    const lam = d ? 40 : lerp(9.5, 5.2, clamp(spN / 5 + this.dodgeK, 0, 1)) + wpnK * 4;
     this.pivot.lerp(target, 1 - Math.exp(-lam * dt));
 
     const sy = Math.sin(yaw), cyw = Math.cos(yaw);
@@ -346,13 +350,13 @@ export class Game {
     const f3 = new V3(sy * cp, -sp, cyw * cp);
     const right = new V3(-cyw, 0, sy);
 
-    // Stabilized shake-free camera position & ray for aimPoint (prevents camera shake from jittering the character's arm!)
-    const camPosStable = this.pivot.clone().addScaledVector(f3Base, -dist).addScaledVector(right, offX).add(new V3(0, 0.14, 0));
-    const camPos = this.pivot.clone().addScaledVector(f3, -dist).addScaledVector(right, offX).add(new V3(0, 0.14, 0));
+    // Stabilized shake-free camera position & convergent diagonal look ray for reticle accuracy!
+    const camPosStable = this.pivot.clone().addScaledVector(f3Base, -dist).addScaledVector(right, offX).add(new V3(0, camYOff, 0));
+    const camPos = this.pivot.clone().addScaledVector(f3, -dist).addScaledVector(right, offX).add(new V3(0, camYOff, 0));
     // walking / running camera motion (weight of each heavy armored footstep)
     const gw = P.ch.gaitW, ph = P.ch.phase, run = this.sprintK;
     const bobY = Math.sin(ph * Math.PI * 4) * (0.017 + 0.018 * run) * gw, bobX = Math.sin(ph * Math.PI * 2) * (0.011 + 0.012 * run) * gw;
-    camPos.addScaledVector(right, bobX * (1 - this.aimK * 0.5)); camPos.y += bobY * (1 - this.aimK * 0.45) + this.bump * 0.052;
+    camPos.addScaledVector(right, bobX * (1 - wpnK * 0.5)); camPos.y += bobY * (1 - wpnK * 0.45) + this.bump * 0.052;
     camPos.addScaledVector(right, P.accel.x * 0.005).addScaledVector(f3, P.accel.z * 0.0035);
     // Heavy shotgun blast camera shake + subtle heavy-armor walking tremor + sprint rumble
     const sh = (this.shakeAmt + this.walkShake * 0.45 + run * 0.32 + this.dodgeK * 0.2) * SETTINGS.shake, t = this.time;
@@ -366,18 +370,20 @@ export class Game {
     camPos.y = Math.max(0.35, camPos.y);
     cam.position.copy(camPos); this.camPos.copy(camPos);
 
-    // Look straight down the offset tactical sight line so the soldier stays cleanly to the left-rear BEHIND the crosshair!
-    const look = camPos.clone().addScaledVector(f3, 24);
+    // Converge camera sight diagonally past the shoulder onto focus target so the hero stands in 3/4 diagonal silhouette while reticle stays dead-on!
+    const focusStable = this.pivot.clone().addScaledVector(f3Base, 16.5);
+    const focusLive = this.pivot.clone().addScaledVector(f3, 16.5);
+    const look = d ? camPos.clone().addScaledVector(f3, 24) : focusLive;
     cam.lookAt(look);
-    const roll = clamp(-P.turnRate * 0.010 - P.accel.x * 0.0016, -0.04, 0.04) + this.noise(t * 1.5, 21) * 0.011 * sh;
-    cam.rotateZ(roll * SETTINGS.shake);
+    const roll = clamp(-P.turnRate * 0.010 - P.accel.x * 0.0016, -0.04, 0.04) - this.diagK * 0.022 + this.noise(t * 1.5, 21) * 0.011 * sh;
+    cam.rotateZ(roll * Math.max(0.5, SETTINGS.shake));
     cam.rotateX(this.noise(t * 1.5, 5) * 0.008 * sh);
 
-    // Cinematic dark horror FOV (54° tight atmospheric lens -> 42° aim push-in + sharp shotgun kickback!)
-    const fovT = lerp(54, 42, this.aimK) + this.shotFov + 9 * this.sprintK * SETTINGS.fovEffect + this.dodgeK * 5 * SETTINGS.fovEffect - this.landK * 3;
+    // Cinematic dark horror FOV (54° tight lens -> 41° diagonal weapon immersion + sharp shotgun kickback!)
+    const fovT = lerp(54, 41.5, Math.max(this.aimK, this.diagK * 0.85)) + this.shotFov + 9 * this.sprintK * SETTINGS.fovEffect + this.dodgeK * 5 * SETTINGS.fovEffect - this.landK * 3;
     this.fovCur = damp(this.fovCur, fovT, 9, dt); cam.fov = this.fovCur; cam.updateProjectionMatrix();
 
-    // Post-FX: ghost-free centered motion blur + foreground DOF on aim + shotgun blast shockwave distortion!
+    // Post-FX: ghost-free centered motion blur + foreground DOF on aim/weapon + shotgun blast shockwave distortion!
     if (!this.hasLastCam) { this.lastYaw = yaw; this.lastPitch = pitch; this.hasLastCam = true; }
     const dyaw = yaw - this.lastYaw, dpitch = pitch - this.lastPitch; this.lastYaw = yaw; this.lastPitch = pitch;
     const u = this.post.cine.uniforms; const mb = SETTINGS.motionBlur;
@@ -387,7 +393,7 @@ export class Game {
     u.uDir.value.set(clamp(dyaw * 0.12 * mb, -0.0028, 0.0028), clamp(-dpitch * 0.12 * mb, -0.0028, 0.0028));
     u.uHurt.value = P.hurtFlash * 0.8;
     u.uFlash.value = this.fx.flashLight.intensity / 480;
-    u.uAimBlur.value = damp(u.uAimBlur.value, this.aimK * 0.88, 8, dt);
+    u.uAimBlur.value = damp(u.uAimBlur.value, Math.max(this.aimK * 0.92, this.diagK * 0.52), 8, dt);
     // Heat haze follows the (hot) muzzle
     if (this.fx.heat > 0.015) {
       const hp = P.muzzleWorld().clone().project(cam);
@@ -409,8 +415,8 @@ export class Game {
       u.uBlast.value = 0;
     }
 
-    // Stabilized aim point from unshaken tactical sight ray!
-    const rd = f3Base.clone(); let best = 70; const w = rayWorld(camPosStable, rd, 70); if (w) best = w.dist;
+    // Stabilized aim point from convergent diagonal sight ray!
+    const rd = d ? f3Base.clone() : focusStable.sub(camPosStable).normalize(); let best = 70; const w = rayWorld(camPosStable, rd, 70); if (w) best = w.dist;
     let onT = false;
     for (const e of this.enemies) { if (e.dead) continue; for (const [c, r] of e.spheres()) { const tt = ray_sphere(camPosStable, rd, c, r); if (tt > 0 && tt < best) { best = tt; onT = true; } } }
     if (this.creature) { for (const [c, r] of this.creature.spheres()) { const tt = ray_sphere(camPosStable, rd, c, r); if (tt > 0 && tt < best) { best = tt; onT = true; } } }

@@ -21,6 +21,10 @@ export class Creature {
   yaw: number;
   readonly scale = 1.22; // ~4.75m tall x ~8.0m long — towering monolith aberration!
   flinch = 0;
+  private hitShake = 0;
+  private hitSide = 1;
+  private hitPitch = 0;
+  private uHit = 0;
   // ---- slow head-only gaze tracking (body stays planted!) ----
   headYaw = 0; headV = 0; headPitch = 0; headPV = 0;
   alert = 0; alertV = 0;
@@ -91,8 +95,19 @@ export class Creature {
     ];
   }
 
-  onHit() {
-    this.flinch = Math.min(1, this.flinch + 0.85);
+  onHit(hitPoint?: THREE.Vector3, shotDir?: THREE.Vector3) {
+    this.flinch = Math.min(1.45, this.flinch + 0.95);
+    this.hitShake = 1.0;
+    this.uHit = 1.0;
+    if (hitPoint) {
+      creatureUniforms.uHitPos.value.copy(hitPoint);
+      this.hitSide = (hitPoint.x - this.pos.x) >= 0 ? 1 : -1;
+      this.hitPitch = clamp((hitPoint.y - 2.0) * 0.45, -0.5, 0.8);
+    } else {
+      this.hitSide = Math.random() < 0.5 ? 1 : -1;
+      this.hitPitch = 0.25;
+    }
+    void shotDir;
   }
 
   private rot(name: string, rx: number, ry: number, rz: number) {
@@ -103,19 +118,23 @@ export class Creature {
   }
 
   update(dt: number, time: number, playerPos: THREE.Vector3, camPos: THREE.Vector3, fx: FX, lodBias = 1) {
-    this.flinch = Math.max(0, this.flinch - dt * 2.6);
+    this.flinch = Math.max(0, this.flinch - dt * 2.1);
+    this.hitShake = Math.max(0, this.hitShake - dt * 3.2);
+    this.uHit = Math.max(0, this.uHit - dt * 1.75);
     const toP = playerPos.clone().sub(this.pos);
     const dist = Math.hypot(toP.x, toP.z);
     const prox = clamp(1 - (dist - 4.5) / 26.0, 0, 1);
 
     creatureUniforms.uTime.value = time;
     creatureUniforms.uProx.value = prox;
+    creatureUniforms.uHit.value = this.uHit;
 
-    // Deep slow monstrous breathing cycle (~4.6s) + subtle creepy nerve twitches
+    // Deep slow monstrous breathing cycle (~4.6s) + subtle creepy nerve twitches + heavy visceral gunshot recoil
     const brT = time * 1.36;
     const breath = Math.sin(brT) + 0.22 * Math.sin(brT * 2.0 - 0.5);
     const twitch = Math.pow(Math.max(0, Math.sin(time * 3.4) * Math.sin(time * 1.07 + 0.6)), 3);
-    const fl = this.flinch * Math.sin(this.flinch * Math.PI * 3);
+    const fl = this.flinch;
+    const tremor = Math.sin(time * 34) * 0.048 * this.hitShake;
 
     // ================== SLOW HEAD-ONLY GAZE TRACKING (body stays rock-steady on the arena floor!) ==================
     const fwd = new V3(Math.sin(this.yaw), 0, Math.cos(this.yaw));
@@ -133,14 +152,14 @@ export class Creature {
     const pitchTgt = clamp(Math.atan2(-dy, Math.max(dist, 1.5)) * 0.55, -0.06, 0.08) * gazeOn;
     [this.headPitch, this.headPV] = spring(this.headPitch, this.headPV, pitchTgt, 1.1, 0.14);
 
-    // 1) Heavy idle breathing ONLY on upper ribcage (torso & whole body NEVER turn!)
-    this.rot('Spine', breath * 0.028 + fl * 0.04, Math.sin(time * 0.55) * 0.010, Math.sin(time * 0.72) * 0.012);
-    this.rot('Chest', breath * 0.032 - fl * 0.05, Math.sin(time * 0.55 + 0.4) * 0.010, Math.sin(time * 0.68 + 1.0) * 0.012);
+    // 1) Heavy idle breathing ONLY on upper ribcage (rock-steady torso unless rocked by heavy shotgun pellets!)
+    this.rot('Spine', breath * 0.028 - fl * (0.14 + this.hitPitch * 0.04) + tremor, Math.sin(time * 0.55) * 0.010 + fl * 0.09 * this.hitSide, Math.sin(time * 0.72) * 0.012 + fl * 0.08 * this.hitSide);
+    this.rot('Chest', breath * 0.032 - fl * 0.19 - tremor * 0.8, Math.sin(time * 0.55 + 0.4) * 0.010 + fl * 0.12 * this.hitSide, Math.sin(time * 0.68 + 1.0) * 0.012 - fl * 0.07 * this.hitSide);
 
-    // 2) ONLY the Head / UpperJaw moves slowly to look toward the player + opens & closes to exhale vapor!
+    // 2) ONLY the Head / UpperJaw moves slowly to look toward the player + snaps back & roars open on shotgun hits!
     const cycle = Math.sin(time * 1.08) * 0.72 + Math.sin(time * 2.16 - 0.7) * 0.28; // -1 (wide open) .. +1 (closed)
-    const jawPitch = clamp(cycle * 0.145 - 0.015 - prox * 0.045 - twitch * 0.055 - this.flinch * 0.14, -0.24, 0.135);
-    this.rot('UpperJaw', jawPitch + this.headPitch * 0.75, this.headYaw, Math.sin(time * 0.62) * 0.018);
+    const jawPitch = clamp(cycle * 0.145 - 0.015 - prox * 0.045 - twitch * 0.055 - fl * 0.24 - Math.abs(tremor) * 0.8, -0.32, 0.135);
+    this.rot('UpperJaw', jawPitch + this.headPitch * 0.75, this.headYaw + fl * 0.18 * this.hitSide + tremor * 0.6, Math.sin(time * 0.62) * 0.018 - fl * 0.11 * this.hitSide);
 
     // 3) Clawed upper arms: calm eerie idle breathing & subtle reaching impulse (anatomically bounded)
     const alertTgt = clamp(1 - (dist - 7.5) / 10.0, 0, 1);
@@ -179,13 +198,14 @@ export class Creature {
       b.position.copy(this.restP[nm]).addScaledVector(dirN, Math.max(0, ext) + st.twA * 0.015);
     }
 
-    // 4) Writhing dorsal tentacles (serpentine multi-frequency waves with tip lag!)
-    this.rot('TentBaseL', Math.sin(time * 1.55) * 0.16 + breath * 0.05, Math.sin(time * 1.18 + 0.5) * 0.14, Math.cos(time * 1.38) * 0.14);
-    this.rot('TentTipL', Math.sin(time * 2.05 - 1.1) * 0.25, Math.sin(time * 1.65 - 0.8) * 0.22, Math.cos(time * 1.85 - 0.7) * 0.22);
-    this.rot('TentBaseR', Math.sin(time * 1.48 + 2.1) * 0.16 + breath * 0.05, Math.sin(time * 1.25 + 2.6) * 0.14, Math.cos(time * 1.45 + 1.8) * 0.14);
-    this.rot('TentTipR', Math.sin(time * 1.98 + 1.0) * 0.25, Math.sin(time * 1.72 + 1.3) * 0.22, Math.cos(time * 1.78 + 1.1) * 0.22);
-    this.rot('TentMid', Math.sin(time * 1.35 + 1.0) * 0.18 + breath * 0.06, Math.sin(time * 0.92) * 0.12, Math.sin(time * 1.12 + 0.7) * 0.14);
-    this.rot('TentMidTip', Math.sin(time * 1.85 - 0.3) * 0.27, Math.sin(time * 1.38 - 0.5) * 0.20, Math.cos(time * 1.58 + 0.4) * 0.24);
+    // 4) Writhing dorsal tentacles (serpentine multi-frequency waves with whip-like hit spasm!)
+    const tWh = fl * 0.34;
+    this.rot('TentBaseL', Math.sin(time * 1.55) * 0.16 + breath * 0.05 - tWh, Math.sin(time * 1.18 + 0.5) * 0.14 + tWh * 0.5 * this.hitSide, Math.cos(time * 1.38) * 0.14 + tWh * 0.4);
+    this.rot('TentTipL', Math.sin(time * 2.05 - 1.1) * 0.25 - tWh * 1.3, Math.sin(time * 1.65 - 0.8) * 0.22, Math.cos(time * 1.85 - 0.7) * 0.22 + tremor * 1.4);
+    this.rot('TentBaseR', Math.sin(time * 1.48 + 2.1) * 0.16 + breath * 0.05 - tWh, Math.sin(time * 1.25 + 2.6) * 0.14 + tWh * 0.5 * this.hitSide, Math.cos(time * 1.45 + 1.8) * 0.14 - tWh * 0.4);
+    this.rot('TentTipR', Math.sin(time * 1.98 + 1.0) * 0.25 - tWh * 1.3, Math.sin(time * 1.72 + 1.3) * 0.22, Math.cos(time * 1.78 + 1.1) * 0.22 - tremor * 1.4);
+    this.rot('TentMid', Math.sin(time * 1.35 + 1.0) * 0.18 + breath * 0.06 - tWh * 1.1, Math.sin(time * 0.92) * 0.12 + tWh * 0.6 * this.hitSide, Math.sin(time * 1.12 + 0.7) * 0.14);
+    this.rot('TentMidTip', Math.sin(time * 1.85 - 0.3) * 0.27 - tWh * 1.5, Math.sin(time * 1.38 - 0.5) * 0.20, Math.cos(time * 1.58 + 0.4) * 0.24 + tremor * 1.8);
 
     this.pos.y = 0; // enforce floor contact
     this.holder.position.copy(this.pos);

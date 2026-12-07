@@ -343,6 +343,35 @@ export class FX {
     }
     for (let i = 0; i < 4; i++) this.smoke.spawn(p, v.set(dir.x * 1.5 + this.r(1), 0.3, dir.z * 1.5 + this.r(1)), 0.3, 0.9, 0x3a0707, 0.5, 0.5, 2.5, 0);
   }
+  /** Heavy visceral flesh/ichor splatter + wet mucus mist + crimson flash when shotgun pellets tear into the creature */
+  creatureImpact(p: THREE.Vector3, shotDir: THREE.Vector3, hitNormal: THREE.Vector3, intensity = 1) {
+    const v = new THREE.Vector3();
+    const sprayDir = hitNormal.clone().multiplyScalar(0.75).addScaledVector(shotDir, -0.45).add(new THREE.Vector3(0, 0.42, 0)).normalize();
+    // 1) Heavy flying flesh chunks & thick dark-crimson blood droplets
+    const nDrops = Math.round(18 * intensity);
+    for (let i = 0; i < nDrops; i++) {
+      const spd = (2.8 + Math.random() * 7.5) * intensity;
+      v.copy(sprayDir).multiplyScalar(spd).add(new THREE.Vector3(this.r(4.6), Math.random() * 3.8, this.r(4.6)));
+      const col = i % 5 === 0 ? 0x7a1612 : i % 3 === 0 ? 0x450808 : 0x240406;
+      const sz = i % 6 === 0 ? 0.11 + Math.random() * 0.08 : 0.045 + Math.random() * 0.065;
+      this.smoke.spawn(p.clone().add(new THREE.Vector3(this.r(0.18), this.r(0.18), this.r(0.18))), v, sz, 0.55 + Math.random() * 0.65, col, 0.96, 0.14, 0.85, 13.5);
+    }
+    // 2) Exit-mist & atomized bloody vapor cloud
+    for (let i = 0; i < 5; i++) {
+      v.copy(sprayDir).multiplyScalar(1.4 + Math.random() * 1.8).add(new THREE.Vector3(this.r(1.6), 0.35 + Math.random() * 0.7, this.r(1.6)));
+      this.smoke.spawn(p, v, 0.24 + Math.random() * 0.18, 0.85 + Math.random() * 0.55, 0x3b0708, 0.46, 0.62, 2.4, 0.4);
+    }
+    // 3) Wet glistening gore sparks + warm crimson wound flash light
+    for (let i = 0; i < 7; i++) {
+      v.copy(sprayDir).multiplyScalar(3.5 + Math.random() * 5.2).add(new THREE.Vector3(this.r(3.2), Math.random() * 2.5, this.r(3.2)));
+      this.glow.spawn(p, v, 0.032 + Math.random() * 0.025, 0.24 + Math.random() * 0.28, 0xc9261c, 1.8, -0.02, 1.0, 12);
+    }
+    this.glow.spawn(p, new THREE.Vector3(0, 0, 0), 0.36 * intensity, 0.09, 0xd83224, 1.35, 0.55, 1.0, 0);
+    this.hitLight.color.setHex(0xb8241c);
+    this.hitLight.position.copy(p).addScaledVector(hitNormal, 0.45);
+    this.hitLight.intensity = 42 * intensity;
+    this.hitT = 0.10;
+  }
   decal(p: THREE.Vector3, n: THREE.Vector3, size = 0.25, color = 0x0e0e0e) {
     const m = this.decals[this.decalHead]; this.decalHead = (this.decalHead + 1) % this.decals.length;
     m.visible = true; m.position.copy(p).addScaledVector(n, 0.012); m.lookAt(p.clone().add(n));

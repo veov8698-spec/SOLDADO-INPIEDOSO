@@ -6,7 +6,7 @@ import { asset, SHOTGUN_SCALE, SWORD_SCALE } from './config';
 
 export interface Assets { soldier: any; weapons: any; smeta: any; wmeta: any; locomotion: any; creature: any; cmeta: any }
 export interface LoadOpts { maxTex?: number; maxAniso?: number; signal?: AbortSignal }
-export const creatureUniforms = { uTime: { value: 0 }, uProx: { value: 0 } };
+export const creatureUniforms = { uTime: { value: 0 }, uProx: { value: 0 }, uHit: { value: 0 }, uHitPos: { value: new THREE.Vector3() } };
 
 async function fetchBufferWithProgress(url: string, onProg: (p: number) => void, signal?: AbortSignal): Promise<ArrayBuffer> {
   const res = await fetch(url, { signal });
@@ -140,10 +140,12 @@ export function tuneCreature(src: THREE.MeshStandardMaterial, maxAniso = 16): TH
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uTime = creatureUniforms.uTime;
     sh.uniforms.uProx = creatureUniforms.uProx;
+    sh.uniforms.uHit = creatureUniforms.uHit;
+    sh.uniforms.uHitPos = creatureUniforms.uHitPos;
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', `#include <common>
         uniform float uTime; uniform float uProx;
-        varying vec3 vCreatLocal; varying vec3 vCreatNrm;`)
+        varying vec3 vCreatLocal; varying vec3 vCreatNrm; varying vec3 vCreatWPos;`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>
         vCreatLocal = position;
         vCreatNrm = normalize(objectNormal);
@@ -155,11 +157,13 @@ export function tuneCreature(src: THREE.MeshStandardMaterial, maxAniso = 16): TH
         float w1 = sin(position.y * 4.5 - uTime * 2.1 + position.z * 3.0);
         float w2 = sin(position.x * 6.0 + position.z * 4.8 + uTime * 3.2);
         float crawl = (w1 * 0.65 + w2 * 0.35) * (0.0045 + 0.0025 * uProx) * torsoMask;
-        transformed += objectNormal * crawl;`);
+        transformed += objectNormal * crawl;`)
+      .replace('#include <project_vertex>', `#include <project_vertex>
+        vCreatWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`);
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
-        uniform float uTime; uniform float uProx;
-        varying vec3 vCreatLocal; varying vec3 vCreatNrm;
+        uniform float uTime; uniform float uProx; uniform float uHit; uniform vec3 uHitPos;
+        varying vec3 vCreatLocal; varying vec3 vCreatNrm; varying vec3 vCreatWPos;
         float cWet = 0.0;
         float h31(vec3 p){ p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
         float vn(vec3 x){ vec3 i = floor(x); vec3 f = fract(x); f = f * f * (3.0 - 2.0 * f);
@@ -191,12 +195,16 @@ export function tuneCreature(src: THREE.MeshStandardMaterial, maxAniso = 16): TH
           material.clearcoatRoughness = mix(0.34, 0.045, smoothstep(0.1, 0.7, cWet));
         #endif`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-        // Very faint dark-crimson biological pulse deep inside raw fleshy folds
+        // Very faint dark-crimson biological pulse deep inside raw fleshy folds + visceral shotgun wound impact flash!
         float vPulse = 0.5 + 0.5 * sin(uTime * 1.8 + vCreatLocal.z * 2.4 - vCreatLocal.y * 1.8);
         float fleshy = smoothstep(0.10, 0.34, diffuseColor.r - diffuseColor.b * 0.72);
-        totalEmissiveRadiance += vec3(0.18, 0.014, 0.01) * fleshy * (0.04 + 0.09 * vPulse) * (0.4 + 0.6 * uProx);`);
+        float woundD = distance(vCreatWPos, uHitPos);
+        float woundSpot = exp(-woundD * 1.65) * uHit;
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.42, 0.04, 0.03), clamp(woundSpot * 0.85, 0.0, 0.85));
+        totalEmissiveRadiance += vec3(0.18, 0.014, 0.01) * fleshy * (0.04 + 0.09 * vPulse) * (0.4 + 0.6 * uProx)
+          + vec3(0.95, 0.14, 0.06) * woundSpot * 1.45;`);
   };
-  m.customProgramCacheKey = () => 'creature-wet-v3';
+  m.customProgramCacheKey = () => 'creature-wet-v4';
   return m;
 }
 

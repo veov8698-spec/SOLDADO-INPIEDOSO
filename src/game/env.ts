@@ -1,8 +1,8 @@
 import * as THREE from 'three';
-import { OBSTACLES, ROOM, TORCHES } from './config';
+import { asset, OBSTACLES, ROOM, TORCHES } from './config';
 
 // ---------------------------------------------------------------------------------------------
-//  Ruined temple cavern: cracked volcanic stone, red torches, blood-red stream, god-ray, ground mist
+//  Organic cavern sanctuary: real CC0 rock/mud/moss/organic PBR maps, flesh mounds, slime pools, bubbles
 // ---------------------------------------------------------------------------------------------
 
 function hash2(x: number, y: number, s: number) { let h = (x * 374761393 + y * 668265263 + s * 1274126177) | 0; h = (h ^ (h >>> 13)) * 1274126177 | 0; return ((h ^ (h >>> 16)) >>> 0) / 4294967295; }
@@ -110,6 +110,10 @@ export class Studio {
   private flameMat!: THREE.ShaderMaterial;
   private mistMats: THREE.ShaderMaterial[] = [];
   private waterMat!: THREE.MeshStandardMaterial;
+  private slimePoolMats: THREE.MeshPhysicalMaterial[] = [];
+  private cysts: { m: THREE.Mesh; baseS: THREE.Vector3; speed: number; phase: number }[] = [];
+  private tendons: { m: THREE.Mesh; baseRx: number; baseRz: number; ph: number; sp: number }[] = [];
+  private bubbles: { m: THREE.Mesh; x: number; y0: number; z: number; maxR: number; age: number; dur: number; rise: number }[] = [];
   private banners: THREE.Mesh[] = [];
   private embers!: THREE.Points;
   private emberSeed: number[] = [];
@@ -121,30 +125,54 @@ export class Studio {
   constructor(public scene: THREE.Scene, renderer: THREE.WebGLRenderer, shadowSize = 2048, torchCount = 8, redShadows = true) {
     this.shadowSize = shadowSize;
     const H = ROOM.half, HH = ROOM.height;
-    scene.background = new THREE.Color(0x08090c);
-    scene.fog = new THREE.FogExp2(0x0d0e13, 0.022);
+    scene.background = new THREE.Color(0x07080b);
+    scene.fog = new THREE.FogExp2(0x0b0b0f, 0.023);
 
-    // ---------- stone materials (weathered dark slate stone, restrained subtle veins instead of bright red!) ----------
+    // ---------- load real photographic CC0 PBR texture sets + procedural fallback detail ----------
+    const tl = new THREE.TextureLoader();
+    const loadTex = (file: string, srgb: boolean, rx: number, ry: number) => {
+      const t = tl.load(asset(`textures/${file}`));
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.repeat.set(rx, ry);
+      t.anisotropy = 8;
+      if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+      return t;
+    };
+    const mkPBR = (prefix: string, rx: number, ry: number, rough: number, nrmScale: number, tint: number, envI = 0.65) =>
+      new THREE.MeshStandardMaterial({
+        map: loadTex(`${prefix}_diff.jpg`, true, rx, ry),
+        normalMap: loadTex(`${prefix}_nor.jpg`, false, rx, ry),
+        normalScale: new THREE.Vector2(nrmScale, nrmScale),
+        roughnessMap: loadTex(`${prefix}_rough.jpg`, false, rx, ry),
+        roughness: rough,
+        metalness: 0.06,
+        color: tint,
+        envMapIntensity: envI,
+      });
+
     const tx = stoneTextures(512, 3, 0.15);
     const mk = (rx: number, ry: number, rough = 0.78, bump = 2.2, tint = 0xffffff) => {
       const m = tx.map.clone(); m.repeat.set(rx, ry); m.needsUpdate = true; const b = tx.bump.clone(); b.repeat.set(rx, ry); b.needsUpdate = true;
       return new THREE.MeshStandardMaterial({ map: m, bumpMap: b, bumpScale: bump, roughness: rough, metalness: 0.05, color: tint, envMapIntensity: 0.48 });
     };
-    // floor (wet dark cavern stone)
-    const floorMat = mk(10, 10, 0.78, 2.2, 0xd8d6d4); floorMat.roughnessMap = tx.bump.clone(); (floorMat.roughnessMap as THREE.Texture).repeat.set(10, 10); (floorMat.roughnessMap as THREE.Texture).needsUpdate = true;
-    const floorGeo = new THREE.PlaneGeometry(H * 2, H * 2, 60, 60); floorGeo.rotateX(-Math.PI / 2);
+    void mk;
+
+    // floor (real photographic cavern rocky ground + damp moss crevices)
+    const floorMat = mkPBR('cavern_floor', 11, 11, 0.86, 1.45, 0x76726e, 0.62);
+    const floorGeo = new THREE.PlaneGeometry(H * 2, H * 2, 72, 72); floorGeo.rotateX(-Math.PI / 2);
     { const p = floorGeo.attributes.position as THREE.BufferAttribute; for (let i = 0; i < p.count; i++) { const x = p.getX(i), z = p.getZ(i); p.setY(i, Math.max(0, (Math.sin(x * 0.7) * Math.sin(z * 0.63) + Math.sin(x * 1.9 + z * 1.3) * 0.4)) * 0.035 * (Math.abs(z) > 6 ? 1 : 0.2)); } floorGeo.computeVertexNormals(); }
     const floor = new THREE.Mesh(floorGeo, floorMat); floor.receiveShadow = true; this.group.add(floor);
 
-    // dark obsidian/blood-tinted underground stream
-    const wGeo = new THREE.PlaneGeometry(H * 2, 7, 90, 8); wGeo.rotateX(-Math.PI / 2);
-    { const p = wGeo.attributes.position as THREE.BufferAttribute; for (let i = 0; i < p.count; i++) { const x = p.getX(i), z = p.getZ(i); const cz = Math.sin(x * 0.17) * 2.6 + Math.sin(x * 0.07 + 1.3) * 3; const wd = 0.62 + 0.38 * Math.sin(x * 0.23 + 0.7); p.setXYZ(i, x, 0.018, cz + z * wd - 0.5); } wGeo.computeVertexNormals(); }
+    // dark viscous organic stream cutting across the cavern
+    const wGeo = new THREE.PlaneGeometry(H * 2, 7.2, 96, 10); wGeo.rotateX(-Math.PI / 2);
+    const streamCenterZ = (x: number) => Math.sin(x * 0.17) * 2.6 + Math.sin(x * 0.07 + 1.3) * 3;
+    { const p = wGeo.attributes.position as THREE.BufferAttribute; for (let i = 0; i < p.count; i++) { const x = p.getX(i), z = p.getZ(i); const cz = streamCenterZ(x); const wd = 0.66 + 0.36 * Math.sin(x * 0.23 + 0.7); p.setXYZ(i, x, 0.018, cz + z * wd - 0.5); } wGeo.computeVertexNormals(); }
     const wn = waterNormal(); wn.repeat.set(9, 1.4);
-    this.waterMat = new THREE.MeshStandardMaterial({ color: 0x180a0c, roughness: 0.09, metalness: 0.45, bumpMap: wn, bumpScale: 0.9, envMapIntensity: 1.5, transparent: true, opacity: 0.92 });
+    this.waterMat = new THREE.MeshStandardMaterial({ color: 0x160a09, roughness: 0.07, metalness: 0.38, normalMap: loadTex('slime_mud_nor.jpg', false, 8, 1.6), normalScale: new THREE.Vector2(0.7, 0.7), bumpMap: wn, bumpScale: 0.85, envMapIntensity: 1.45, transparent: true, opacity: 0.93 });
     const water = new THREE.Mesh(wGeo, this.waterMat); water.receiveShadow = true; water.renderOrder = 1; this.group.add(water);
 
-    // cave walls (displaced outward only, neutral weathered dark rock)
-    const wallMat = mk(H / 3, HH / 4, 0.86, 3.2, 0xc8c6c8); wallMat.side = THREE.DoubleSide;
+    // cave walls (real photographic dark fissured rock)
+    const wallMat = mkPBR('cave_rock', 8, 5, 0.92, 1.65, 0x625f64, 0.45); wallMat.side = THREE.DoubleSide;
     const wall = (x: number, z: number, ry: number) => {
       const g = new THREE.PlaneGeometry(H * 2, HH + 4, 56, 20); const p = g.attributes.position as THREE.BufferAttribute;
       for (let i = 0; i < p.count; i++) { const u = p.getX(i), v = p.getY(i); const d = (Math.sin(u * 0.41 + 1.3) * Math.sin(v * 0.37 + u * 0.09) * 0.5 + 0.5) * 1.8 + (Math.sin(u * 1.3) * Math.sin(v * 1.1 + 2.0) * 0.5 + 0.5) * 0.6 + (Math.sin(u * 0.13 + v * 0.07) * 0.5 + 0.5) * 1.3; p.setZ(i, -d); }
@@ -152,17 +180,18 @@ export class Studio {
       const w = new THREE.Mesh(g, wallMat); w.position.set(x, (HH + 4) / 2 - 2, z); w.rotation.y = ry; w.receiveShadow = true; this.group.add(w);
     };
     wall(0, -H, 0); wall(0, H, Math.PI); wall(-H, 0, Math.PI / 2); wall(H, 0, -Math.PI / 2);
-    // ceiling with stalactites
+    // ceiling with real cave rock + mossy damp stalactites
     const ceilG = new THREE.PlaneGeometry(H * 2 + 8, H * 2 + 8, 40, 40); ceilG.rotateX(Math.PI / 2);
     { const p = ceilG.attributes.position as THREE.BufferAttribute; for (let i = 0; i < p.count; i++) { const x = p.getX(i), z = p.getZ(i); p.setY(i, (Math.sin(x * 0.3) * Math.sin(z * 0.27 + 1) * 0.5 + 0.5) * 2.4); } ceilG.computeVertexNormals(); }
-    const ceilMat = mk(8, 8, 0.9, 3, 0x868488); const ceil = new THREE.Mesh(ceilG, ceilMat); ceil.position.y = HH; this.group.add(ceil);
+    const ceilMat = mkPBR('cave_rock', 7, 7, 0.94, 1.5, 0x4b494e, 0.38); const ceil = new THREE.Mesh(ceilG, ceilMat); ceil.position.y = HH; this.group.add(ceil);
     const stalG = new THREE.ConeGeometry(1, 1, 7, 1, true); stalG.translate(0, -0.5, 0); stalG.rotateX(0);
-    const stal = new THREE.InstancedMesh(stalG, mk(1, 2, 0.8, 2, 0x8e8c90), 70); stal.castShadow = false;
-    { const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(); for (let i = 0; i < 70; i++) { const x = (hash2(i, 1, 5) - 0.5) * 56, z = (hash2(i, 2, 5) - 0.5) * 56; const len = 2.5 + hash2(i, 3, 5) * 7, r = 0.3 + hash2(i, 4, 5) * 0.9; e.set((hash2(i, 5, 5) - 0.5) * 0.12, hash2(i, 6, 5) * 6, (hash2(i, 7, 5) - 0.5) * 0.12); q.setFromEuler(e); m.compose(new THREE.Vector3(x, HH + 0.8, z), q, new THREE.Vector3(r, len, r)); stal.setMatrixAt(i, m); } stal.instanceMatrix.needsUpdate = true; }
+    const stalPositions: [number, number, number][] = [];
+    const stal = new THREE.InstancedMesh(stalG, mkPBR('mossy_rock', 1, 2, 0.85, 1.2, 0x565458, 0.42), 70); stal.castShadow = false;
+    { const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(); for (let i = 0; i < 70; i++) { const x = (hash2(i, 1, 5) - 0.5) * 56, z = (hash2(i, 2, 5) - 0.5) * 56; const len = 2.5 + hash2(i, 3, 5) * 7, r = 0.3 + hash2(i, 4, 5) * 0.9; e.set((hash2(i, 5, 5) - 0.5) * 0.12, hash2(i, 6, 5) * 6, (hash2(i, 7, 5) - 0.5) * 0.12); q.setFromEuler(e); m.compose(new THREE.Vector3(x, HH + 0.8, z), q, new THREE.Vector3(r, len, r)); stal.setMatrixAt(i, m); if (i % 3 === 0 && Math.abs(x) < 22 && Math.abs(z) < 22) stalPositions.push([x, HH + 0.8 - len * 0.85, z]); } stal.instanceMatrix.needsUpdate = true; }
     this.group.add(stal);
 
-    // obstacle blocks -> ruined dark basalt stone masonry
-    const blockMat = mk(2, 2, 0.8, 3, 0xa8a6aa);
+    // obstacle blocks -> damp mossy cavern ruins
+    const blockMat = mkPBR('mossy_rock', 2, 2, 0.84, 1.4, 0x767474, 0.55);
     for (const o of OBSTACLES) {
       if (o.deco) continue;
       const m = new THREE.Mesh(new THREE.BoxGeometry(o.hx * 2, o.h, o.hz * 2, 4, Math.max(2, Math.round(o.h)), 4), blockMat);
@@ -188,15 +217,185 @@ export class Studio {
       const b = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 8.4, 4, 8), bm); b.position.set(x, 12.2, z); b.rotation.y = ry; this.group.add(b); this.banners.push(b);
     }
 
-    // scattered foreground rocks
+    // scattered perimeter rocks (real pitted mossy rock PBR)
     const rockG = new THREE.IcosahedronGeometry(1, 2); { const p = rockG.attributes.position as THREE.BufferAttribute; for (let i = 0; i < p.count; i++) { const k = 0.72 + hash2(Math.round(p.getX(i) * 40), Math.round(p.getY(i) * 40) + Math.round(p.getZ(i) * 40), 9) * 0.55; p.setXYZ(i, p.getX(i) * k, p.getY(i) * k * 0.7, p.getZ(i) * k); } rockG.computeVertexNormals(); }
-    const rocks = new THREE.InstancedMesh(rockG, mk(1, 1, 0.55, 2.5, 0x989698), 46); rocks.castShadow = true; rocks.receiveShadow = true;
+    const rocks = new THREE.InstancedMesh(rockG, mkPBR('pitted_flesh_rock', 1.4, 1.4, 0.62, 1.35, 0x6c6662, 0.52), 46); rocks.castShadow = true; rocks.receiveShadow = true;
     { const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(); for (let i = 0; i < 46; i++) { const side = Math.floor(hash2(i, 1, 8) * 4); const t = (hash2(i, 2, 8) - 0.5) * 52, d = 22 + hash2(i, 3, 8) * 7; const x = side < 2 ? (side ? d : -d) : t, z = side < 2 ? t : (side === 2 ? d : -d); const s = 0.5 + hash2(i, 4, 8) * 1.9; e.set(hash2(i, 5, 8) * 3, hash2(i, 6, 8) * 6, hash2(i, 7, 8) * 3); q.setFromEuler(e); m.compose(new THREE.Vector3(x, s * 0.25, z), q, new THREE.Vector3(s * 1.3, s, s * 1.1)); rocks.setMatrixAt(i, m); } rocks.instanceMatrix.needsUpdate = true; }
     this.group.add(rocks);
 
+    // ---------- ORGANIC FLESH MOUNDS, SLIME POOLS, HANGING TENDONS & LIVING BUBBLES ----------
+    const fleshMat = new THREE.MeshPhysicalMaterial({
+      map: loadTex('organic_crust_diff.jpg', true, 2, 2),
+      normalMap: loadTex('organic_crust_nor.jpg', false, 2, 2),
+      normalScale: new THREE.Vector2(1.9, 1.9),
+      roughnessMap: loadTex('organic_crust_rough.jpg', false, 2, 2),
+      color: new THREE.Color(0x521c1b),
+      roughness: 0.24,
+      metalness: 0.04,
+      clearcoat: 0.92,
+      clearcoatRoughness: 0.08,
+      envMapIntensity: 1.05,
+    });
+    const goreMossMat = new THREE.MeshPhysicalMaterial({
+      map: loadTex('pitted_flesh_rock_diff.jpg', true, 2.2, 2.2),
+      normalMap: loadTex('pitted_flesh_rock_nor.jpg', false, 2.2, 2.2),
+      normalScale: new THREE.Vector2(1.65, 1.65),
+      roughnessMap: loadTex('pitted_flesh_rock_rough.jpg', false, 2.2, 2.2),
+      color: new THREE.Color(0x462620),
+      roughness: 0.34,
+      metalness: 0.02,
+      clearcoat: 0.72,
+      clearcoatRoughness: 0.14,
+      envMapIntensity: 0.85,
+    });
+
+    const mkOrganicGeo = (seed: number, flatten = 0.48) => {
+      const g = new THREE.IcosahedronGeometry(1, 3);
+      const p = g.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < p.count; i++) {
+        const vx = p.getX(i), vy = p.getY(i), vz = p.getZ(i);
+        const fold = Math.sin(vx * 5.2 + seed) * Math.cos(vz * 4.8 - seed * 0.7) * 0.16
+          + Math.sin((vx + vz) * 8.5 + vy * 6.0) * 0.08
+          + (hash2(Math.round(vx * 14), Math.round(vz * 14) + Math.round(vy * 14), seed) - 0.5) * 0.14;
+        const sc = 0.85 + fold;
+        p.setXYZ(i, vx * sc, Math.max(-0.12, vy * sc * flatten), vz * sc);
+      }
+      g.computeVertexNormals();
+      return g;
+    };
+    const fleshGeoA = mkOrganicGeo(17, 0.45);
+    const fleshGeoB = mkOrganicGeo(43, 0.56);
+
+    // Organic biomass & flesh clusters around the cavern, creature lair, and obstacle bases (outside core walkway center)
+    const moundSpots: [number, number, number][] = [
+      [-6.5, 12.2, 1.85], [6.8, 12.6, 1.95], [-9.4, 9.0, 1.55], [9.8, 8.8, 1.7],
+      [-5.2, 15.8, 2.1], [5.5, 16.0, 2.05], [0.2, 18.8, 2.3], [-12.5, 14.5, 1.75], [12.4, 14.2, 1.8],
+      [-15.2, 3.8, 1.6], [14.8, -2.5, 1.65], [-13.6, -11.5, 1.5], [13.2, -13.0, 1.45],
+      [-7.8, -3.5, 1.25], [8.4, -4.8, 1.3], [-17.5, -6.0, 1.9], [18.0, 4.5, 2.0],
+      [-4.2, 4.2, 1.05], [4.6, 3.6, 1.15], [-10.5, 0.6, 1.4], [10.6, 1.2, 1.35],
+    ];
+    const poolZones: [number, number, number][] = [];
+    moundSpots.forEach(([mx, mz, ms], idx) => {
+      const m = new THREE.Mesh(idx % 2 === 0 ? fleshGeoA : fleshGeoB, idx % 3 === 0 ? goreMossMat : fleshMat);
+      m.position.set(mx, -0.02, mz);
+      m.rotation.y = hash2(idx, 2, 19) * Math.PI * 2;
+      m.scale.set(ms * 1.15, ms * (0.7 + hash2(idx, 3, 19) * 0.45), ms);
+      m.castShadow = true; m.receiveShadow = true;
+      this.group.add(m);
+      // 1-2 smaller pulsing organic cysts / slime sacs attached to each mound
+      for (let k = 0; k < (idx % 2 === 0 ? 2 : 1); k++) {
+        const ang = hash2(idx, k + 5, 23) * Math.PI * 2;
+        const rad = ms * (0.35 + k * 0.25);
+        const cs = ms * (0.22 + hash2(idx, k + 9, 23) * 0.16);
+        const cyst = new THREE.Mesh(fleshGeoB, fleshMat);
+        cyst.position.set(mx + Math.cos(ang) * rad, cs * 0.38, mz + Math.sin(ang) * rad);
+        cyst.rotation.set(0.2 * Math.sin(ang), ang, 0.2 * Math.cos(ang));
+        const baseS = new THREE.Vector3(cs, cs * 0.85, cs);
+        cyst.scale.copy(baseS);
+        cyst.receiveShadow = true;
+        this.group.add(cyst);
+        this.cysts.push({ m: cyst, baseS, speed: 1.4 + hash2(idx, k, 31) * 1.8, phase: hash2(idx, k, 37) * 6.28 });
+      }
+      if (idx % 2 === 0) poolZones.push([mx, mz, ms]);
+    });
+
+    // Glossy thick slime puddles around organic clusters & stream banks
+    const poolGeo = new THREE.CircleGeometry(1, 20); poolGeo.rotateX(-Math.PI / 2);
+    {
+      const p = poolGeo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < p.count; i++) {
+        const x = p.getX(i), z = p.getZ(i);
+        const d = Math.hypot(x, z);
+        if (d > 0.2) {
+          const ang = Math.atan2(z, x);
+          const wob = 0.78 + 0.22 * Math.sin(ang * 3 + 0.7) + 0.14 * Math.cos(ang * 5 - 1.1);
+          p.setX(i, x * wob); p.setZ(i, z * wob);
+        }
+      }
+      poolGeo.computeVertexNormals();
+    }
+    const slimePoolMatA = new THREE.MeshPhysicalMaterial({
+      map: loadTex('slime_mud_diff.jpg', true, 1.5, 1.5),
+      normalMap: loadTex('slime_mud_nor.jpg', false, 1.8, 1.8),
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      bumpMap: wn,
+      bumpScale: 0.45,
+      color: new THREE.Color(0x280d0b),
+      roughness: 0.04,
+      metalness: 0.18,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.03,
+      transparent: true,
+      opacity: 0.88,
+      envMapIntensity: 1.55,
+    });
+    const slimePoolMatB = slimePoolMatA.clone();
+    slimePoolMatB.color = new THREE.Color(0x20180e);
+    this.slimePoolMats.push(slimePoolMatA, slimePoolMatB);
+    poolZones.forEach(([px, pz, ps], i) => {
+      const ang = hash2(i, 4, 41) * Math.PI * 2;
+      const ox = px + Math.cos(ang) * ps * 0.55;
+      const oz = pz + Math.sin(ang) * ps * 0.55;
+      const r = ps * (0.95 + hash2(i, 8, 41) * 0.55);
+      const pool = new THREE.Mesh(poolGeo, i % 2 === 0 ? slimePoolMatA : slimePoolMatB);
+      pool.position.set(ox, 0.024, oz);
+      pool.rotation.y = ang;
+      pool.scale.set(r * 1.15, 1, r);
+      pool.receiveShadow = true; pool.renderOrder = 2;
+      this.group.add(pool);
+    });
+
+    // Hanging fleshy tendons / slime strands descending from cavern ceiling, stalactites & ruins
+    const tendonGeo = new THREE.CylinderGeometry(0.015, 0.075, 1, 6, 4);
+    tendonGeo.translate(0, -0.5, 0);
+    for (let i = 0; i < 24; i++) {
+      const sp = stalPositions[i % Math.max(1, stalPositions.length)] || [(hash2(i, 1, 61) - 0.5) * 32, HH - 2.5, (hash2(i, 2, 61) - 0.5) * 32];
+      const len = 1.6 + hash2(i, 3, 61) * 3.4;
+      const td = new THREE.Mesh(tendonGeo, fleshMat);
+      td.position.set(sp[0] + (hash2(i, 4, 61) - 0.5) * 0.5, Math.min(HH - 0.4, sp[1] + 0.6), sp[2] + (hash2(i, 5, 61) - 0.5) * 0.5);
+      td.scale.set(0.75 + hash2(i, 6, 61) * 0.7, len, 0.75 + hash2(i, 7, 61) * 0.7);
+      this.group.add(td);
+      this.tendons.push({ m: td, baseRx: (hash2(i, 8, 61) - 0.5) * 0.08, baseRz: (hash2(i, 9, 61) - 0.5) * 0.08, ph: hash2(i, 10, 61) * 6.28, sp: 0.75 + hash2(i, 11, 61) * 0.9 });
+    }
+
+    // Rising/popping translucent slime bubbles emerging across slime pools & the underground stream
+    const bubbleGeo = new THREE.SphereGeometry(1, 10, 8);
+    const bubbleMat = new THREE.MeshPhysicalMaterial({
+      color: new THREE.Color(0x521d18),
+      emissive: new THREE.Color(0x180504),
+      roughness: 0.05,
+      metalness: 0.1,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.02,
+      transparent: true,
+      opacity: 0.68,
+      envMapIntensity: 1.8,
+    });
+    for (let i = 0; i < 54; i++) {
+      const bm2 = new THREE.Mesh(bubbleGeo, bubbleMat);
+      let bx: number, bz: number, y0 = 0.022, rise = 0.18;
+      if (i < 28 && poolZones.length) {
+        const pz = poolZones[i % poolZones.length];
+        const a = hash2(i, 1, 73) * Math.PI * 2;
+        const rr = hash2(i, 2, 73) * pz[2] * 0.85;
+        bx = pz[0] + Math.cos(a) * rr; bz = pz[1] + Math.sin(a) * rr;
+        rise = 0.14 + hash2(i, 3, 73) * 0.35;
+      } else {
+        bx = (hash2(i, 4, 73) - 0.5) * 44;
+        bz = streamCenterZ(bx) + (hash2(i, 5, 73) - 0.5) * 3.0;
+        y0 = 0.02;
+        rise = 0.12 + hash2(i, 6, 73) * 0.25;
+      }
+      const dur = 1.4 + hash2(i, 7, 73) * 2.4;
+      const maxR = 0.045 + hash2(i, 8, 73) * 0.11;
+      bm2.position.set(bx, y0, bz);
+      this.fxGroup.add(bm2);
+      this.bubbles.push({ m: bm2, x: bx, y0, z: bz, maxR, age: hash2(i, 9, 73) * dur, dur, rise });
+    }
+
     // ---------- torches / braziers (warm natural amber fire, never neon red!) ----------
     const pts = [[0.62, 0], [0.62, 0.22], [0.46, 0.34], [0.34, 0.5], [0.32, 1.25], [0.5, 1.42], [0.68, 1.85], [0.6, 1.88], [0.42, 1.62], [0.26, 1.56], [0.0, 1.55]].map(([x, y]) => new THREE.Vector2(x, y));
-    const pedGeo = new THREE.LatheGeometry(pts, 14); const pedMat = mk(1, 1, 0.78, 2.4, 0x9c9a9c);
+    const pedGeo = new THREE.LatheGeometry(pts, 14); const pedMat = mkPBR('mossy_rock', 1, 1, 0.80, 1.3, 0x7a7674, 0.52);
     this.flameMat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { uTime: { value: 0 } }, vertexShader: FLAME_VS, fragmentShader: FLAME_FS, fog: false });
     const flameG = new THREE.PlaneGeometry(1, 1); flameG.translate(0, 0.5, 0);
     const halo = new THREE.SpriteMaterial({ map: glowTex(), color: 0xff8038, transparent: true, opacity: 0.30, depthWrite: false, blending: THREE.AdditiveBlending });
@@ -292,8 +491,41 @@ export class Studio {
     cone.scale.set(1, len / 17, 1); cone.position.copy(from).addScaledVector(dir, len / 2); cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), dir);
     (cone.material as THREE.ShaderMaterial).uniforms.uT.value = t;
     for (const m of this.mistMats) m.uniforms.uTime.value = t;
-    // water ripples
+    // water ripples & slime pool surface ooze
     const wb = this.waterMat.bumpMap as THREE.Texture; wb.offset.set(t * 0.012, t * 0.02);
+    if (this.waterMat.normalMap) this.waterMat.normalMap.offset.set(-t * 0.008, t * 0.015);
+    for (let i = 0; i < this.slimePoolMats.length; i++) {
+      const m = this.slimePoolMats[i];
+      if (m.bumpMap) m.bumpMap.offset.set(t * 0.006 * (i ? -1 : 1), t * 0.009);
+    }
+    // pulsing living flesh cysts
+    for (const c of this.cysts) {
+      const p2 = Math.sin(t * c.speed + c.phase);
+      const breath = 1.0 + p2 * 0.095 + Math.pow(Math.max(0, p2), 4) * 0.06;
+      c.m.scale.set(c.baseS.x * (1 + (breath - 1) * 0.65), c.baseS.y * breath, c.baseS.z * (1 + (breath - 1) * 0.65));
+    }
+    // swaying organic ceiling tendons
+    for (const td of this.tendons) {
+      td.m.rotation.x = td.baseRx + Math.sin(t * td.sp + td.ph) * 0.065;
+      td.m.rotation.z = td.baseRz + Math.cos(t * td.sp * 0.8 + td.ph) * 0.055;
+    }
+    // rising & popping slime bubbles
+    for (const b of this.bubbles) {
+      b.age += dt;
+      if (b.age >= b.dur) { b.age = b.age % b.dur; }
+      const u = b.age / b.dur;
+      if (u < 0.82) {
+        const g = Math.sin((u / 0.82) * Math.PI * 0.5);
+        const s = b.maxR * (0.3 + 0.7 * g);
+        b.m.scale.set(s, s * (0.85 + 0.25 * u), s);
+        b.m.position.set(b.x + Math.sin(t * 2.2 + b.z) * 0.025 * u, b.y0 + u * b.rise, b.z + Math.cos(t * 1.9 + b.x) * 0.025 * u);
+      } else {
+        const pU = (u - 0.82) / 0.18;
+        const s = b.maxR * (1.0 + pU * 0.35) * (1 - pU * pU);
+        b.m.scale.setScalar(Math.max(0.001, s));
+        b.m.position.y = b.y0 + b.rise * (0.82 + pU * 0.18);
+      }
+    }
     // banners sway
     this.banners.forEach((b, i) => { const g = b.geometry.attributes.position as THREE.BufferAttribute; for (let k = 0; k < g.count; k++) { const y = g.getY(k); g.setZ(k, Math.sin(t * 1.1 + y * 0.6 + i) * 0.12 * (1 - (y + 4.2) / 8.4)); } g.needsUpdate = true; });
     // rising embers around the fires

@@ -256,9 +256,19 @@ export class Sfx {
     }
   }
 
-  creatureHit() {
-    this.playCreatureOneShot('cRoar', 0.85, 0.88 + Math.random() * 0.16);
-    this.playCreatureOneShot('cJaws', 0.55, 0.95);
+  creatureHit(pellets = 4) {
+    const p = clamp(0.65 + pellets * 0.08, 0.7, 1.35);
+    // Heavy sub-bass meat thud + wet tearing flesh squelch + secondary gore splatters
+    this.tone(128, 30, 0.24, 0.92 * p, 'sine', 0, 0.45);
+    this.tone(74, 24, 0.34, 0.68 * p, 'triangle', 0.01, 0.5);
+    this.nz(0.16, 'bandpass', 1550, 320, 2.2, 0.72 * p, 0.008, 0.42, 0.004);
+    this.nz(0.22, 'lowpass', 950, 140, 1.0, 0.62 * p, 0.012, 0.48, 0.006);
+    // Delayed wet mucus & dripping splatter specks
+    this.nz(0.08, 'bandpass', 2200, 620, 3.6, 0.26 * p, 0.065, 0.35, 0.003);
+    this.nz(0.09, 'bandpass', 1750, 480, 3.2, 0.22 * p, 0.135, 0.38, 0.003);
+    // Creature guttural pain roar + wet jaws reaction
+    this.playCreatureOneShot('cRoar', 0.92 * Math.min(1.15, p), 0.84 + Math.random() * 0.14);
+    this.playCreatureOneShot('cJaws', 0.64, 0.92 + Math.random() * 0.14);
   }
 
   private startLoopBed(key: 'walkGear' | 'runClatter' | 'sprintHeavy', buf: AudioBuffer) {

@@ -58,7 +58,7 @@ export class Player {
   pos = new V3(0, 0, -9); yaw = 0; vel = new V3(); vy = 0; grounded = true;
   hp = 100; stam = 100; ammo = 8; reserve = 40; dead = false; deadT = 0;
   time = 0; heldT = 0; exhausted = false; stamDelay = 0;
-  gunHold = 1; gunTgt = 1; manualHolster = false;
+  gunHold = 1; gunTgt = 1; manualHolster = false; combatFocusT = 0;
   aiming = false; raise = 0; fireT = 9; cooldown = 0; recoil = 0; fireQueued = false; reloadT = 0; events: { t: number; fn: () => void }[] = [];
   dodgeT = 0; dodgeDir = new V3(); iframes = 0; stagger = 0; landT = 0; lastVL = new V3(); accel = new V3(); turnRate = 0; lastTurnSign = 1;
   sprinting = false; running = false; moveInput = new THREE.Vector2(); stepEvents = 0; lastStepPower = 0; hurtFlash = 0;
@@ -135,35 +135,46 @@ export class Player {
   }
 
   fire(ctx: Ctx) {
-    this.ammo--; this.cooldown = 0.9; this.fireT = 0; this.recoil = 1;
+    this.ammo--; this.cooldown = 0.9; this.fireT = 0; this.recoil = 1; this.combatFocusT = 1.65;
     const m = this.muzzleWorld(), d = this.barrelDir();
     ctx.fx.muzzleFlash(m, d); ctx.blastFx(m); sfx.shotgun(); ctx.shake(2.25); ctx.camKick(0.092);
     this.sched(0.55, () => { const p = this.shotgun.localToWorld(new V3(-0.025, 0.075, 0.14).multiplyScalar(SHOTGUN_SCALE)); const r = new V3(-1, 0.12, 0.08).transformDirection(this.shotgun.matrixWorld); ctx.fx.ejectShell(p, r, new V3(0, 1, 0)); sfx.equip(); });
     const up = new V3(0, 1, 0), right = new V3().crossVectors(d, up).normalize(), u2 = new V3().crossVectors(right, d).normalize();
-    let hitCreature = false;
+    let hitCreature = false, cHitCount = 0;
+    const avgHit = new V3();
     for (let i = 0; i < 9; i++) {
       const ang = Math.random() * Math.PI * 2, rad = Math.sqrt(Math.random()) * 0.055;
       const dir = d.clone().addScaledVector(right, Math.cos(ang) * rad).addScaledVector(u2, Math.sin(ang) * rad).normalize();
-      let bestT = 60, enemy: Enemy | null = null, hitC = false, hp = new V3();
+      let bestT = 60, enemy: Enemy | null = null, hitC = false;
+      const hp = new V3(), hitN = dir.clone().negate();
       const wh = rayWorld(m, dir, 60); if (wh) bestT = wh.dist;
       for (const e of ctx.enemies) { if (e.dead) continue; for (const [c, r] of e.spheres()) { const t = ray_sphere(m, dir, c, r); if (t > 0 && t < bestT) { bestT = t; enemy = e; } } }
       if (ctx.creature) {
         for (const [c, r] of ctx.creature.spheres()) {
           const t = ray_sphere(m, dir, c, r);
-          if (t > 0 && t < bestT) { bestT = t; enemy = null; hitC = true; }
+          if (t > 0 && t < bestT) { bestT = t; enemy = null; hitC = true; hitN.copy(m).addScaledVector(dir, t).sub(c).normalize(); }
         }
       }
       hp.copy(m).addScaledVector(dir, bestT);
       ctx.fx.glow.spawn(m.clone().addScaledVector(dir, 1.5), dir.clone().multiplyScalar(120), 0.03, 0.09, 0xffd9a0, 1.5, 0, 0, 0);
-      if (hitC) { hitCreature = true; ctx.fx.ichor(hp, dir.clone().negate().add(new V3(0, 0.35, 0)), 8, 0.85); }
+      if (hitC) {
+        hitCreature = true; cHitCount++; avgHit.add(hp);
+        ctx.fx.creatureImpact(hp, dir, hitN, i % 2 === 0 ? 1.05 : 0.72);
+      }
       else if (enemy) { const fall = 1 - clamp((bestT - 8) / 24, 0, 0.7); enemy.hurt(11 * fall, dir, 1.2, false, ctx); ctx.fx.ichor(hp, dir.clone().negate().add(new V3(0, 0.3, 0)), 7, 0.7); }
       else if (wh) { ctx.fx.sparks(hp, wh.normal, 4, 0.6); ctx.fx.decal(hp, wh.normal, 0.2); if (i % 3 === 0) ctx.fx.dust(hp, 1, 0.3, 0.3); }
     }
-    if (hitCreature && ctx.creature) { ctx.creature.onHit(); sfx.creatureHit(); }
+    if (hitCreature && ctx.creature) {
+      avgHit.divideScalar(Math.max(1, cHitCount));
+      ctx.creature.onHit(avgHit, d);
+      sfx.creatureHit(cHitCount);
+      ctx.shake(2.65);
+      ctx.hitStop(0.026);
+    }
   }
 
   update(dt: number, ctx: Ctx) {
-    const inp = ctx.input; this.time += dt; this.cooldown -= dt; this.fireT += dt; this.stagger -= dt; this.iframes -= dt; this.hurtFlash = Math.max(0, this.hurtFlash - dt * 2.5);
+    const inp = ctx.input; this.time += dt; this.cooldown -= dt; this.fireT += dt; this.combatFocusT = Math.max(0, this.combatFocusT - dt); this.stagger -= dt; this.iframes -= dt; this.hurtFlash = Math.max(0, this.hurtFlash - dt * 2.5);
     for (let i = this.events.length - 1; i >= 0; i--) if (this.events[i].t <= this.time) { this.events[i].fn(); this.events.splice(i, 1); }
     if (this.dead) { this.deadT += dt; if (this.deadT > 3.5) this.respawn(ctx); }
     const cy = ctx.camYaw; const fwdC = new V3(Math.sin(cy), 0, Math.cos(cy)), leftC = new V3(Math.cos(cy), 0, -Math.sin(cy));
