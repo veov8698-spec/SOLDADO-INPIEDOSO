@@ -4,7 +4,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { asset, SHOTGUN_SCALE, SWORD_SCALE } from './config';
 
-export interface Assets { soldier: any; weapons: any; smeta: any; wmeta: any; locomotion: any; creature: any; cmeta: any }
+export interface Assets { soldier: any; weapons: any; smeta: any; wmeta: any; locomotion: any; creature: any; cmeta: any; axe: any }
 export interface LoadOpts { maxTex?: number; maxAniso?: number; signal?: AbortSignal }
 export const creatureUniforms = { uTime: { value: 0 }, uProx: { value: 0 }, uHit: { value: 0 }, uHitPos: { value: new THREE.Vector3() } };
 
@@ -46,10 +46,11 @@ export async function loadAssets(onProgress: (p: number, label: string) => void,
   const prog = [0, 0, 0];
   const rep = (label: string) => onProgress((prog[0] + prog[1] + prog[2]) / 3, label);
 
-  const [soldierBuf, weaponsBuf, creatureBuf, smeta, wmeta, cmeta, locomotion] = await Promise.all([
+  const [soldierBuf, weaponsBuf, creatureBuf, axeBuf, smeta, wmeta, cmeta, locomotion] = await Promise.all([
     fetchBufferWithProgress(asset('models/soldier.glb'), (p) => { prog[0] = p * 0.78; rep('Soldado OLHO DA MORTE'); }, signal),
     fetchBufferWithProgress(asset('models/weapons.glb'), (p) => { prog[1] = p * 0.78; rep('Armamentos'); }, signal),
     fetchBufferWithProgress(asset('models/creature.glb'), (p) => { prog[2] = p * 0.78; rep('Aberração Cósmica'); }, signal).catch(() => null),
+    fetchBufferWithProgress(asset('models/axe.glb'), () => {}, signal).catch(() => null),
     fetch(asset('models/soldier.meta.json'), { signal }).then((r) => { if (!r.ok) throw new Error(`meta 404`); return r.json(); }),
     fetch(asset('models/weapons.meta.json'), { signal }).then((r) => { if (!r.ok) throw new Error(`wmeta 404`); return r.json(); }),
     fetch(asset('models/creature.meta.json'), { signal }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
@@ -111,8 +112,13 @@ export async function loadAssets(onProgress: (p: number, label: string) => void,
       o.material = wetMat;
     });
   }
+  let axe: any = null;
+  if (axeBuf) {
+    axe = await parseGLB(loader, axeBuf);
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  }
   onProgress(1, 'Assets prontos');
-  return { soldier, weapons, smeta, wmeta, locomotion, creature, cmeta };
+  return { soldier, weapons, smeta, wmeta, locomotion, creature, cmeta, axe };
 }
 
 /** Sinister matte-damp horror flesh: low gloss (never plastic!), dark crevice shadowing, subtle wet streaks & ribcage breathing motion */
@@ -245,18 +251,22 @@ export function enemyMaterial(base: THREE.MeshStandardMaterial) {
 }
 
 /** Build a weapon group with real LOD meshes from weapons.glb */
-export function buildWeapon(a: Assets, name: 'Shotgun' | 'Sword' | 'Shell', lodOffset = 0): THREE.Group {
+export function buildWeapon(a: Assets, name: 'Shotgun' | 'Sword' | 'Shell' | 'Axe', lodOffset = 0): THREE.Group {
   const g = new THREE.Group(); const body = new THREE.Group(); g.add(body);
   const lod = new THREE.LOD(); body.add(lod);
   const dist = [0, 6.5, 16];
+  const srcRoot = name === 'Axe' ? a.axe?.scene : a.weapons.scene;
   for (let i = lodOffset; i < 3; i++) {
-    const src = a.weapons.scene.getObjectByName(`${name}_LOD${i}`) as THREE.Mesh | undefined; if (!src) continue;
+    const src = srcRoot?.getObjectByName(`${name}_LOD${i}`) as THREE.Mesh | undefined; if (!src) continue;
     const m = new THREE.Mesh(src.geometry, src.material); m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false;
     lod.addLevel(m, i === lodOffset ? 0 : dist[i]);
   }
   const s = name === 'Sword' ? SWORD_SCALE : name === 'Shotgun' ? SHOTGUN_SCALE : 1; body.scale.setScalar(s);
-  const mat = (lod.levels[0].object as THREE.Mesh).material as THREE.MeshStandardMaterial; mat.envMapIntensity = 1.35;
-  mat.normalScale.set(1.12, 1.12);
+  if (lod.levels[0]) {
+    const mat = (lod.levels[0].object as THREE.Mesh).material as THREE.MeshStandardMaterial;
+    mat.envMapIntensity = 1.35;
+    mat.normalScale?.set(1.12, 1.12);
+  }
   g.userData.body = body; g.userData.lod = lod; g.userData.scale = s;
   return g;
 }

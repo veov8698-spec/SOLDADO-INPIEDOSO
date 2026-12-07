@@ -54,11 +54,11 @@ const gunHolster = { o: new V3(-0.15, -0.27, -0.118), q: aimQ(88, -6, 92) };
 const hipHolsterQ = () => new Q4().setFromAxisAngle(new V3(1, 0, 0), HOLSTER.tiltDeg * Math.PI / 180).multiply(aimQ(HOLSTER.az, HOLSTER.el, 0));
 
 export class Player {
-  ch: Character; shotgun: THREE.Group;
+  ch: Character; shotgun: THREE.Group; axe: THREE.Group | null = null;
   pos = new V3(0, 0, -9); yaw = 0; vel = new V3(); vy = 0; grounded = true;
   hp = 100; stam = 100; ammo = 8; reserve = 40; dead = false; deadT = 0;
   time = 0; heldT = 0; exhausted = false; stamDelay = 0;
-  gunHold = 1; gunTgt = 1; manualHolster = false; combatFocusT = 0;
+  gunHold = 1; gunTgt = 1; axeHold = 0; axeTgt = 0; manualHolster = false; combatFocusT = 0;
   aiming = false; raise = 0; fireT = 9; cooldown = 0; recoil = 0; fireQueued = false; reloadT = 0; events: { t: number; fn: () => void }[] = [];
   dodgeT = 0; dodgeDir = new V3(); iframes = 0; stagger = 0; landT = 0; lastVL = new V3(); accel = new V3(); turnRate = 0; lastTurnSign = 1;
   sprinting = false; running = false; moveInput = new THREE.Vector2(); stepEvents = 0; lastStepPower = 0; hurtFlash = 0;
@@ -70,7 +70,10 @@ export class Player {
   constructor(a: Assets, public ctxRef: () => Ctx) {
     this.ch = new Character(a.soldier.scene, a.smeta, 1, true, a.locomotion);
     this.shotgun = buildWeapon(a, 'Shotgun');
-    this.ch.model.add(this.shotgun); this.ch.weaponL = null; this.ch.weaponR = this.shotgun;
+    this.axe = a.axe ? buildWeapon(a, 'Axe') : null;
+    this.ch.model.add(this.shotgun);
+    if (this.axe) this.ch.model.add(this.axe);
+    this.ch.weaponL = this.axe; this.ch.weaponR = this.shotgun;
     setupGrips(this.ch, a.wmeta);
     // Higher up on the shotgun receiver/forend body with palm firmly turned for clean distortion-free reload grip!
     this.ch.setBodyGrip(new V3(0, 0.032, 0.245).multiplyScalar(SHOTGUN_SCALE), 28, -14);
@@ -78,7 +81,8 @@ export class Player {
     const fn = a.wmeta.Shotgun.forend || [0, 0.035, a.wmeta.Shotgun.zmax * 0.72];
     this.muzzleLocal = new V3(mz[0], mz[1] + 0.012, mz[2]).multiplyScalar(SHOTGUN_SCALE);
     this.forendLocal = new V3(fn[0], fn[1], fn[2]).multiplyScalar(SHOTGUN_SCALE);
-    this.left.hold = 0; this.right.hBone = 'Hips'; this.right.hOff.copy(HOLSTER.o); this.right.hQ.copy(hipHolsterQ());
+    this.left.hold = 0; this.left.hBone = 'Chest'; this.left.hOff.copy(swordHolster.o); this.left.hQ.copy(swordHolster.q);
+    this.right.hBone = 'Hips'; this.right.hOff.copy(HOLSTER.o); this.right.hQ.copy(hipHolsterQ());
     buildHolster(this.ch);
     this.pose = {
       dt: 0, time: 0, vel: new V3(), accel: new V3(), speed: 0, grounded: true, vy: 0, landT: 0, crouch: 0, dodge: 0,
@@ -226,7 +230,12 @@ export class Player {
     if (this.sprinting) { this.stam -= 9 * dt; this.stamDelay = 0.7; } else if (this.running) { this.stam -= 3 * dt; this.stamDelay = 0.7; }
     this.stamDelay -= dt; if (this.stamDelay <= 0) this.stam = Math.min(100, this.stam + (busy ? 10 : 22) * dt);
 
-    // ----- equip / holster shotgun (auto-stows sideways at lower back INSIDE cape while running/sprinting!) -----
+    // ----- equip / holster shotgun (2 / X) & Machado do Caos (1 / Q) -----
+    if (inp.pressed('Digit1') || inp.pressed('KeyQ')) {
+      this.axeTgt = this.axeTgt > 0.5 ? 0 : 1;
+      sfx.equip();
+    }
+    this.axeHold += clamp(this.axeTgt - this.axeHold, -dt * 3.4, dt * 4.2);
     if (inp.pressed('Digit2') || inp.pressed('KeyX')) this.manualHolster = !this.manualHolster;
     if (this.aiming || inp.shootClick || inp.pressed('KeyR')) this.manualHolster = false;
     const autoStow = (this.running || this.sprinting) && !this.aiming && this.fireT > 0.7 && !this.fireQueued && this.reloadT <= 0;
@@ -356,8 +365,10 @@ export class Player {
     p.swingArms = 1;
     const deadK = this.dead ? 1 : 0; p.crouch += deadK * 0.25;
 
-    // Left arm completely free (no sword)
-    this.left.hold = 0;
+    // Left arm: Machado do Caos (1 / Q) quando sacado, ou livre/guardado nas costas
+    this.left.hold = this.axe ? this.axeHold : 0;
+    this.left.off.set(0.18, -0.14, 0.26);
+    this.left.q.copy(aimQ(-12, 18, -22));
 
     // ----- shotgun hand: ONE-HANDED relaxed heavy low carry -> straight camera-locked extended-arm firing stance! -----
     const heave = Math.sin(this.time * 1.45) * 0.012 + Math.sin(this.time * 2.9) * 0.003;
