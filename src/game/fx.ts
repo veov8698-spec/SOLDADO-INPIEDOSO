@@ -104,7 +104,10 @@ export class FX {
   glow = new Particles(300, true);
   flashLight = new THREE.PointLight(0xff9a45, 0, 26, 2);
   hitLight = new THREE.PointLight(0xffc27a, 0, 10, 2);
-  flashT = 0; hitT = 0;
+  emberLight = new THREE.PointLight(0xff5a1a, 0, 9, 2);
+  flashT = 0; hitT = 0; emberT = 0;
+  /** thermal haze intensity (0..1) + world anchor read by the post-process heat-distortion pass */
+  heat = 0; heatPos = new THREE.Vector3();
   decals: THREE.Mesh[] = []; decalHead = 0;
   shells: { m: THREE.Object3D; v: THREE.Vector3; w: THREE.Vector3; life: number; bounces: number }[] = [];
   onShellBounce: (() => void) | null = null;
@@ -136,7 +139,7 @@ export class FX {
     this.shockMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), this.shockMat);
     this.shockMesh.visible = false; this.shockMesh.frustumCulled = false; this.shockMesh.renderOrder = 12;
     this.group.add(this.shockMesh);
-    scene.add(this.group, this.flashLight, this.hitLight);
+    scene.add(this.group, this.flashLight, this.hitLight, this.emberLight);
     const dtex = radialTex('rgba(0,0,0,0.85)', 'rgba(0,0,0,0)');
     const dm = new THREE.MeshBasicMaterial({ map: dtex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, color: 0x111111 });
     const dg = new THREE.PlaneGeometry(1, 1);
@@ -148,34 +151,86 @@ export class FX {
   }
   r(a: number) { return (Math.random() - 0.5) * a; }
   muzzleFlash(p: THREE.Vector3, d: THREE.Vector3) {
-    this.flashLight.position.copy(p).addScaledVector(d, 0.4); this.flashLight.intensity = 180; this.flashT = 0.085;
-    // Trigger 3D muzzle shockwave ring oriented perpendicular to barrel direction
-    this.shockT = 0;
-    this.shockMesh.visible = true;
-    this.shockMesh.position.copy(p).addScaledVector(d, 0.18);
-    this.shockMesh.lookAt(p.clone().addScaledVector(d, 5));
-    this.shockMesh.scale.setScalar(0.25);
+    // Every shot is unique: random intensity / length / petal count / duration (never a repeated sprite!)
+    const R = Math.random, I = 0.78 + R() * 0.55, Ln = 0.8 + R() * 0.7, dur = 0.8 + R() * 0.55;
+    this.flashLight.position.copy(p).addScaledVector(d, 0.45); this.flashLight.intensity = 150 * I + 60; this.flashT = 0.09 * dur;
+    this.flashLight.color.setHSL(0.075 + R() * 0.03, 1, 0.58);
+    this.emberLight.position.copy(p).addScaledVector(d, 0.8); this.emberLight.intensity = 34 * I; this.emberT = 0.55;
+    this.heat = 1; this.heatPos.copy(p).addScaledVector(d, 0.35);
+    // 3D muzzle shockwave ring
+    this.shockT = 0; this.shockMesh.visible = true;
+    this.shockMesh.position.copy(p).addScaledVector(d, 0.18); this.shockMesh.lookAt(p.clone().addScaledVector(d, 5)); this.shockMesh.scale.setScalar(0.25);
 
     const v = new THREE.Vector3();
-    for (let i = 0; i < 4; i++) this.glow.spawn(p.clone().addScaledVector(d, 0.08 + i * 0.24), d.clone().multiplyScalar(2.5), 0.34 - i * 0.06, 0.06, i === 0 ? 0xfff5d8 : 0xff9a3a, 1.15, 0.35, 1.5, 0);
-    this.glow.spawn(p.clone().addScaledVector(d, 0.06), v.set(0, 0, 0), 0.65, 0.055, 0xff6a1a, 0.55, 0.5, 1, 0);
-    // Hot glowing ember shower
-    for (let i = 0; i < 34; i++) {
-      v.copy(d).multiplyScalar(12 + Math.random() * 24).add(new THREE.Vector3(this.r(7), this.r(7), this.r(7)));
-      this.glow.spawn(p.clone().addScaledVector(d, 0.18), v, 0.032 + Math.random() * 0.03, 0.20 + Math.random() * 0.35, 0xffb858, 2.0, -0.02, 2.2, 6);
-    }
-    // Layered forward gas jet + swirling cordite smoke blast
     const up = new THREE.Vector3(0, 1, 0);
     const rt = new THREE.Vector3().crossVectors(d, up).normalize();
     const u2 = new THREE.Vector3().crossVectors(rt, d).normalize();
-    for (let i = 0; i < 20; i++) {
-      const ang = (i / 20) * Math.PI * 2 + Math.random() * 0.3;
-      const radial = 1.4 + Math.random() * 2.4;
-      v.copy(d).multiplyScalar(3.2 + Math.random() * 6.5)
-        .addScaledVector(rt, Math.cos(ang) * radial)
-        .addScaledVector(u2, Math.sin(ang) * radial + 0.45);
-      const warm = i < 6 ? 0x8f8274 : 0x6c6a66;
-      this.smoke.spawn(p.clone().addScaledVector(d, 0.16 + Math.random() * 0.35), v, 0.22 + Math.random() * 0.18, 2.2 + Math.random() * 2.2, warm, 0.36, 1.45 + Math.random() * 0.8, 2.2, -0.35);
+    const at = (t: number) => p.clone().addScaledVector(d, t);
+    // 1) blinding white-yellow core at the bore
+    this.glow.spawn(at(0.05), v.set(0, 0, 0), 0.30 * I, 0.05 * dur, 0xfff6e0, 1.5, 0.28, 1, 0);
+    this.glow.spawn(at(0.14), v.copy(d).multiplyScalar(3), 0.22 * I, 0.06 * dur, 0xffe2a0, 1.3, 0.2, 1.5, 0);
+    // 2) forward flame jet: gradient white -> yellow -> orange -> deep red, tapering with length
+    const cols = [0xffe9b8, 0xffc45e, 0xff9a30, 0xf06418, 0xc83a10, 0x8a1e0c];
+    const nJet = 8 + Math.floor(R() * 3);
+    for (let i = 0; i < nJet; i++) {
+      const t = i / (nJet - 1);
+      const lat = (R() - 0.5) * 0.05 * (1 + t * 2);
+      v.copy(d).multiplyScalar(5 + R() * 9 + t * 5).addScaledVector(rt, lat * 14).addScaledVector(u2, (R() - 0.5) * 0.7);
+      this.glow.spawn(at(0.08 + t * 0.55 * Ln).addScaledVector(rt, lat).addScaledVector(u2, (R() - 0.5) * 0.04), v, (0.2 - t * 0.09) * I * (0.8 + R() * 0.5), (0.05 + t * 0.07 + R() * 0.03) * dur, cols[Math.min(5, Math.floor(t * 5.4))], 1.0 - t * 0.25, 0.25 + t * 0.2, 2.4, 0);
+    }
+    // 3) radial "petals" licking sideways (irregular, like real burning powder gas)
+    const petals = 5 + Math.floor(R() * 4);
+    for (let i = 0; i < petals; i++) {
+      const ang = (i / petals) * Math.PI * 2 + R() * 0.8, rad = 1.6 + R() * 3.2;
+      v.copy(d).multiplyScalar(2 + R() * 4).addScaledVector(rt, Math.cos(ang) * rad).addScaledVector(u2, Math.sin(ang) * rad);
+      this.glow.spawn(at(0.1 + R() * 0.22), v, (0.09 + R() * 0.09) * I, (0.045 + R() * 0.06) * dur, R() > 0.5 ? 0xff9a38 : 0xffb552, 0.9, 0.2, 3.6, 0);
+    }
+    // 4) hot orange gas ball
+    this.glow.spawn(at(0.22 * Ln), v.copy(d).multiplyScalar(1.6), 0.38 * I, 0.11 * dur, 0xff5a1a, 0.5, 0.55, 2.0, 0);
+    // 5) incandescent embers: fast streaks + slow drifting glowing ash
+    const nE = 30 + Math.floor(R() * 22);
+    for (let i = 0; i < nE; i++) {
+      v.copy(d).multiplyScalar(6 + R() * 22).add(new THREE.Vector3(this.r(8), this.r(8) + 0.5, this.r(8)));
+      this.glow.spawn(at(0.16), v, 0.011 + R() * 0.022, 0.25 + R() * 0.8, i % 3 ? 0xffb050 : 0xff6a22, 2.0, -0.008, 2.0, 7 + R() * 5);
+    }
+    for (let i = 0; i < 8; i++) {
+      v.copy(d).multiplyScalar(0.8 + R() * 2).add(new THREE.Vector3(this.r(1.2), 0.2 + R() * 0.9, this.r(1.2)));
+      this.glow.spawn(at(0.25 + R() * 0.3), v, 0.014 + R() * 0.012, 1.4 + R() * 1.4, 0xff4a14, 1.2, -0.006, 1.1, -0.35);
+    }
+    // 6) unburnt powder / combustion residue flecks (dark, ballistic)
+    for (let i = 0; i < 16; i++) {
+      v.copy(d).multiplyScalar(4 + R() * 10).add(new THREE.Vector3(this.r(4), this.r(4), this.r(4)));
+      this.smoke.spawn(at(0.12), v, 0.008 + R() * 0.012, 0.5 + R() * 0.8, 0x1c1612, 0.9, 0, 1.5, 6);
+    }
+    // 7) smoke: hot orange-lit puff + thick cordite cloud + lingering soot ring
+    for (let i = 0; i < 6; i++) {
+      v.copy(d).multiplyScalar(1.5 + R() * 3).addScaledVector(rt, this.r(2)).addScaledVector(u2, this.r(2) + 0.2);
+      this.glow.spawn(at(0.2 + R() * 0.3), v, 0.2 + R() * 0.12, 0.28 + R() * 0.12, 0x9a3010, 0.24, 0.55, 2.5, -0.2);
+    }
+    for (let i = 0; i < 24; i++) {
+      const ang = (i / 24) * Math.PI * 2 + R() * 0.3, radial = 1.2 + R() * 2.6;
+      v.copy(d).multiplyScalar(2.6 + R() * 6.5).addScaledVector(rt, Math.cos(ang) * radial).addScaledVector(u2, Math.sin(ang) * radial + 0.45);
+      this.smoke.spawn(at(0.16 + R() * 0.4), v, 0.2 + R() * 0.2, 2.4 + R() * 2.4, i < 8 ? 0x6a5a4c : 0x4e4b48, 0.34, 1.5 + R() * 0.9, 2.1, -0.3);
+    }
+  }
+  /** Small, low-energy dust kicked up by a heavy boot plant (reddish stone dust) */
+  footDust(p: THREE.Vector3, power: number, speed: number, vel: THREE.Vector3) {
+    const n = Math.min(6, 2 + Math.floor(power * 2.2 + speed * 0.5));
+    const v = new THREE.Vector3();
+    for (let i = 0; i < n; i++) {
+      v.set(this.r(0.9), 0.12 + Math.random() * 0.3, this.r(0.9)).addScaledVector(vel, -0.12 - Math.random() * 0.08);
+      this.smoke.spawn(p.clone().add(new THREE.Vector3(this.r(0.14), 0.0, this.r(0.14))), v, 0.026 + Math.random() * 0.04, 0.55 + Math.random() * 0.7, i % 2 ? 0x6d5a50 : 0x5a4a44, 0.1 + Math.random() * 0.1 + power * 0.04, 0.12 + Math.random() * 0.1, 2.4, -0.08);
+    }
+    if (power > 0.9 && speed > 2.5) { // tiny grit flung from the sole
+      for (let i = 0; i < 4; i++) { v.set(this.r(1.6), 0.5 + Math.random() * 0.9, this.r(1.6)).addScaledVector(vel, -0.2); this.smoke.spawn(p, v, 0.007 + Math.random() * 0.007, 0.35 + Math.random() * 0.25, 0x3c322d, 0.8, 0, 1.2, 9); }
+    }
+  }
+  /** Sparse, soft metallic sparks (armor plate / boot steel on stone). No flash light, kept subtle on purpose */
+  metalSparks(p: THREE.Vector3, dir: THREE.Vector3, count = 3, power = 0.6) {
+    const v = new THREE.Vector3();
+    for (let i = 0; i < count; i++) {
+      v.copy(dir).multiplyScalar(-(0.6 + Math.random() * 1.6) * power).add(new THREE.Vector3(this.r(1.8), 0.5 + Math.random() * 1.3, this.r(1.8)).multiplyScalar(power));
+      this.glow.spawn(p, v, 0.008 + Math.random() * 0.01, 0.16 + Math.random() * 0.3, Math.random() > 0.4 ? 0xffc27a : 0xffe6b0, 1.5, -0.004, 1.2, 9);
     }
   }
   /** Realistic continuous barrel smoke ribbon that follows the exact 3D trajectory of the moving shotgun */
@@ -310,6 +365,8 @@ export class FX {
       if (this.shockT >= 1) this.shockMesh.visible = false;
     }
     if (this.flashT > 0) { this.flashT -= dt; this.flashLight.intensity = Math.max(0, this.flashLight.intensity * Math.exp(-dt * 28)); if (this.flashT <= 0) this.flashLight.intensity = 0; }
+    if (this.emberT > 0) { this.emberT -= dt; this.emberLight.intensity *= Math.exp(-dt * 4.2); if (this.emberT <= 0) this.emberLight.intensity = 0; }
+    this.heat *= Math.exp(-dt * 1.7);
     if (this.hitT > 0) { this.hitT -= dt; this.hitLight.intensity *= Math.exp(-dt * 24); if (this.hitT <= 0) this.hitLight.intensity = 0; }
     const q = new THREE.Quaternion(), e = new THREE.Euler();
     for (const s of this.shells) {

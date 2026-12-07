@@ -10,14 +10,14 @@ const CinematicShader = {
   uniforms: {
     tDiffuse: { value: null as any },
     uBlur: { value: 0 }, uDir: { value: new THREE.Vector2() }, uChroma: { value: 0.0006 },
-    uVig: { value: 0.55 }, uTime: { value: 0 }, uGrain: { value: 0.022 }, uDistort: { value: 0 },
+    uVig: { value: 0.64 }, uTime: { value: 0 }, uGrain: { value: 0.022 }, uDistort: { value: 0 },
     uHurt: { value: 0 }, uFlash: { value: 0 }, uAimBlur: { value: 0 },
-    uBlast: { value: 0 }, uBlastT: { value: 0 }, uBlastOrigin: { value: new THREE.Vector2(0.54, 0.48) },
+    uBlast: { value: 0 }, uBlastT: { value: 0 }, uHeat: { value: 0 }, uHeatOrigin: { value: new THREE.Vector2(0.5, 0.5) }, uBlastOrigin: { value: new THREE.Vector2(0.54, 0.48) },
   },
   vertexShader: 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
   fragmentShader: `
-    uniform sampler2D tDiffuse; uniform float uBlur,uChroma,uVig,uTime,uGrain,uDistort,uHurt,uFlash,uAimBlur,uBlast,uBlastT;
-    uniform vec2 uDir,uBlastOrigin;
+    uniform sampler2D tDiffuse; uniform float uBlur,uChroma,uVig,uTime,uGrain,uDistort,uHurt,uFlash,uAimBlur,uBlast,uBlastT,uHeat;
+    uniform vec2 uDir,uBlastOrigin,uHeatOrigin;
     varying vec2 vUv;
     float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233)))*43758.5453); }
     void main(){
@@ -38,6 +38,16 @@ const CinematicShader = {
         float heat = exp(-dist * 7.5) * uBlast * 0.008 * sin(uTime * 55.0 + dist * 40.0);
         uv += dir * (wave * 0.022 + heat);
         blastChroma = (band * 0.0085 + exp(-dist * 5.0) * 0.004) * uBlast;
+      }
+
+      // Thermal air distortion: rising turbulent heat plume above the barrel / muzzle flame
+      if (uHeat > 0.01) {
+        vec2 hd = (uv - uHeatOrigin) * vec2(1.8, 1.0); hd.y -= 0.07;
+        float plume = exp(-dot(hd * vec2(1.0, 0.42), hd * vec2(1.0, 0.42)) * 22.0);
+        vec2 hp = uv * vec2(44.0, 24.0);
+        float n1 = sin(hp.x + uTime * 9.0 + sin(hp.y * 1.7 - uTime * 6.0) * 2.0) * sin(hp.y * 1.3 - uTime * 11.0 + hp.x * 0.4);
+        float n2 = sin(hp.x * 0.7 - uTime * 7.0 + hp.y * 0.9) * 0.6;
+        uv += vec2(n1, n1 * 0.5 + n2) * 0.0052 * uHeat * plume;
       }
 
       // Centered subtle motion blur (fixes double-image ghosting when walking forward & turning!)
@@ -75,8 +85,11 @@ const CinematicShader = {
         }
       }
       float lum = dot(col, vec3(0.2126,0.7152,0.0722));
-      col = mix(vec3(lum), col, 0.92);
-      col *= vec3(1.02, 1.0, 0.97);
+      col = mix(vec3(lum), col, 0.94);
+      // balanced dark horror grade: clean neutral shadows, subtle steel contrast (no oversaturated red wash!)
+      col *= vec3(1.01, 0.995, 0.985);
+      col += vec3(0.004, 0.003, 0.004) * (1.0 - smoothstep(0.0, 0.5, lum));
+      col = mix(col, col * col * (3.0 - 2.0 * min(col, vec3(1.0))), 0.24);
       col *= 1.0 - (uVig + uAimBlur * 0.14) * smoothstep(0.18, 0.85, r2 * 2.2);
       col += (h(vUv * 1000.0 + uTime) - 0.5) * uGrain * (0.4 + 0.6 * (1.0 - lum));
       col = mix(col, col * vec3(1.6,0.25,0.2), uHurt * smoothstep(0.1, 0.6, r2 * 2.0));
@@ -124,7 +137,7 @@ export class Post {
     (this.gtao as any).render = (...a: any[]) => { hideForAO.forEach((o) => (o.visible = false)); (orig as any)(...a); hideForAO.forEach((o) => (o.visible = true)); };
     this.composer.addPass(this.gtao);
 
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(pw, ph), 0.55, 0.65, 1.0);
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(pw, ph), 0.25, 0.40, 1.16);
     this.composer.addPass(this.bloom);
     this.cine = new ShaderPass(CinematicShader as any); this.composer.addPass(this.cine);
     this.composer.addPass(new OutputPass());
@@ -134,7 +147,7 @@ export class Post {
   private tuneAO(aoSamples: number) {
     try {
       const pdSamples = Math.max(4, Math.min(12, aoSamples));
-      this.gtao.updateGtaoMaterial({ radius: 0.45, distanceExponent: 1.4, thickness: 1.2, scale: 1.3, samples: aoSamples, distanceFallOff: 1, screenSpaceRadius: false });
+      this.gtao.updateGtaoMaterial({ radius: 0.55, distanceExponent: 1.6, thickness: 1.6, scale: 1.75, samples: aoSamples, distanceFallOff: 1, screenSpaceRadius: false });
       this.gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 5, radiusExponent: 1, rings: 2, samples: pdSamples });
     } catch { /* optional tuning */ }
   }

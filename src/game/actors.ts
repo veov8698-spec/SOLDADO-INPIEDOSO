@@ -9,6 +9,7 @@ import { sfx } from './audio';
 import { FX } from './fx';
 import { Input } from './input';
 import { Creature } from './creature';
+import { HOLSTER, buildHolster } from './armorparts';
 
 const V3 = THREE.Vector3, Q4 = THREE.Quaternion;
 const RELOAD_DUR = 2.4;
@@ -48,7 +49,9 @@ function setupGrips(ch: Character, wmeta: any) {
 // Sword mounted cleanly diagonally across the upper back (used by Enemy)
 const swordHolster = { o: new V3(0.14, 0.20, -0.145), q: aimQ(148, -56, 12) };
 // Shotgun stowed SIDEWAYS along lower-back waistline, tucked cleanly INSIDE the cape when running/holstered!
+// (Enemy keeps a legacy chest-frame stow; the Player's shotgun is welded to the HIPS frame via HOLSTER — see armorparts.ts)
 const gunHolster = { o: new V3(-0.15, -0.27, -0.118), q: aimQ(88, -6, 92) };
+const hipHolsterQ = () => new Q4().setFromAxisAngle(new V3(1, 0, 0), HOLSTER.tiltDeg * Math.PI / 180).multiply(aimQ(HOLSTER.az, HOLSTER.el, 0));
 
 export class Player {
   ch: Character; shotgun: THREE.Group;
@@ -74,7 +77,8 @@ export class Player {
     const fn = a.wmeta.Shotgun.forend || [0, 0.035, a.wmeta.Shotgun.zmax * 0.72];
     this.muzzleLocal = new V3(mz[0], mz[1] + 0.012, mz[2]).multiplyScalar(SHOTGUN_SCALE);
     this.forendLocal = new V3(fn[0], fn[1], fn[2]).multiplyScalar(SHOTGUN_SCALE);
-    this.left.hold = 0; this.right.hOff.copy(gunHolster.o); this.right.hQ.copy(gunHolster.q);
+    this.left.hold = 0; this.right.hBone = 'Hips'; this.right.hOff.copy(HOLSTER.o); this.right.hQ.copy(hipHolsterQ());
+    buildHolster(this.ch);
     this.pose = {
       dt: 0, time: 0, vel: new V3(), accel: new V3(), speed: 0, grounded: true, vy: 0, landT: 0, crouch: 0, dodge: 0,
       turnRate: 0, lean: 0, chestYaw: 0, chestPitch: 0, hipsYaw: 0, stance: 0,
@@ -85,7 +89,13 @@ export class Player {
       if (Math.random() < 0.5) sfx.rattle(pw * 0.75);
       this.stepEvents++; this.lastStepPower = pw;
       const c = this.ctxRef();
-      if (pw > 0.7) c.fx.dust(this.pos.clone(), 2, 0.5, 0.35);
+      // foot world position (update() runs with holder at identity -> rotate/translate manually)
+      const fb = this.ch.bones[_f === 'L' ? 'FootL' : 'FootR'], tb = this.ch.bones[_f === 'L' ? 'ToeL' : 'ToeR'];
+      const fp = (tb || fb).getWorldPosition(new V3()).applyAxisAngle(new V3(0, 1, 0), this.yaw).add(this.pos); fp.y = 0.03;
+      const spd = Math.hypot(this.vel.x, this.vel.z);
+      c.fx.footDust(fp, pw, spd, this.vel);
+      // occasional metallic spark where steel boot plate / armor edge scrapes the stone
+      if (Math.random() < (this.sprinting ? 0.34 : this.running ? 0.2 : 0.09)) c.fx.metalSparks(fp.clone().setY(0.05), this.vel.clone().normalize(), 2 + Math.floor(Math.random() * 3), 0.55 + 0.4 * pw);
     };
     this.ch.holder.position.copy(this.pos);
   }

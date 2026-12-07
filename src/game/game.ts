@@ -42,7 +42,7 @@ export const hud = {
 export class Game {
   renderer: THREE.WebGLRenderer; scene = new THREE.Scene(); camera: THREE.PerspectiveCamera;
   studio!: Studio; fx!: FX; post!: Post; input: Input; player!: Player; enemies: Enemy[] = []; creature: Creature | null = null; assets!: Assets; ctx!: Ctx;
-  camYaw = 0; camPitch = 0.11; camDist = 2.45; pivot = new V3(0, 1.84, -9); camPos = new V3(); aimK = 0; sprintK = 0; dodgeK = 0; fovCur = 54; shotFov = 0;
+  camYaw = 0; camPitch = 0.13; camDist = 2.0; pivot = new V3(0, 1.84, -9); camPos = new V3(); aimK = 0; sprintK = 0; dodgeK = 0; fovCur = 54; shotFov = 0;
   hitStopT = 0; shakeAmt = 0; walkShake = 0; kickV = 0; kick = 0; bump = 0; bumpV = 0; lastSteps = 0; lastYaw = 0; lastPitch = 0; hasLastCam = false; landK = 0;
   blast = 0; blastT = 0; blastWorld = new V3();
   active = false; last = 0; time = 0; running = false; fpsAcc = 0; fpsN = 0;
@@ -101,7 +101,7 @@ export class Game {
 
     const w = window.innerWidth, h = window.innerHeight;
     this.renderer.setSize(w, h, false); this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
-    this.studio = new Studio(this.scene, this.renderer, spec.shadowSize);
+    this.studio = new Studio(this.scene, this.renderer, spec.shadowSize, SETTINGS.quality === 'low' ? 4 : SETTINGS.quality === 'medium' ? 6 : 8, SETTINGS.quality !== 'low');
 
     progress(0.72, 'Montando efeitos e projéteis');
     await yieldFrame();
@@ -141,7 +141,7 @@ export class Game {
     });
     this.post.gtao.enabled = SETTINGS.ao;
     this.post.bloom.enabled = SETTINGS.bloom;
-    this.studio.key.castShadow = SETTINGS.shadows;
+    this.studio.key.castShadow = SETTINGS.shadows; this.studio.redKey.castShadow = SETTINGS.shadows && SETTINGS.quality !== 'low';
 
     window.addEventListener('resize', () => this.resize(), { signal: this.ac.signal });
     this.resize();
@@ -269,7 +269,7 @@ export class Game {
     if (!this.dbgCam && this.active) {
       this.camYaw -= inp.dx * sens + (ak + inp.edgeTurn * 1.05) * dt * 2.1 * SETTINGS.sensitivity;
       this.camPitch = clamp(this.camPitch + (inp.dy * sens * (SETTINGS.invertY ? -1 : 1)) + akp * dt * 1.25, -0.82, 1.25);
-      if (inp.wheel) this.camDist = clamp(this.camDist + inp.wheel * 0.3, 1.35, 5.2);
+      if (inp.wheel) this.camDist = clamp(this.camDist + inp.wheel * 0.22, 1.2, 4.2);
     }
     this.ctx.camYaw = this.dbgCam ? this.dbgCam.yaw : this.camYaw; this.ctx.time = this.time;
     // simulation
@@ -286,6 +286,8 @@ export class Game {
     if (this.lodForce >= 0) { P.ch.setLOD(this.lodForce); }
     else P.ch.setLodByDistance(this.camera.position.distanceTo(P.pos.clone().setY(1.5)), spec.lodBias * this.dynLodMul);
     this.fx.update(dts); this.studio.update(dts, this.time, P.pos);
+    this.studio.setBlob(0, P.pos, 0.95, P.grounded ? 0.7 : 0.35);
+    if (this.creature) this.studio.setBlob(1, this.creature.pos.clone().addScaledVector(new V3(Math.sin(this.creature.yaw), 0, Math.cos(this.creature.yaw)), 0.25 * this.creature.scale), 3.9 * this.creature.scale, 0.72);
     this.updateCamera(dt, dts);
     this.post.cine.uniforms.uTime.value = this.time % 100;
     this.renderer.info.reset(); this.post.render(dt);
@@ -327,14 +329,14 @@ export class Game {
     const basePitch = d ? d.pitch : this.camPitch;
     const pitch = basePitch + this.kick * 0.55;
     // Closer cinematic over-the-shoulder proximity behind the soldier (soldier stays cleanly to the left-rear behind the reticle!)
-    const baseDist = d ? d.dist : lerp(this.camDist, Math.min(this.camDist, 1.72), this.aimK);
+    const baseDist = d ? d.dist : lerp(this.camDist, Math.min(this.camDist, 1.5), this.aimK);
     const dist = baseDist - this.sprintK * 0.10 + P.landT * 0.12;
-    const sideBase = clamp(this.camDist * 0.31, 0.64, 0.96);
+    const sideBase = clamp(this.camDist * 0.34, 0.5, 0.9);
     const offX = d ? d.offX : lerp(sideBase, 0.86, this.aimK);
 
     // Pivot follows smoothly behind his upper torso/shoulder
-    const target = d?.target ? d.target.clone() : P.pos.clone().add(new V3(0, (d ? d.h : 1.84) - this.aimK * 0.06 - this.landK * 0.35 - P.dodgeT * 0.3, 0));
-    const lam = d ? 40 : lerp(13, 6.8, clamp(spN / 5 + this.dodgeK, 0, 1)) + this.aimK * 5;
+    const target = d?.target ? d.target.clone() : P.pos.clone().add(new V3(0, (d ? d.h : 1.76) - this.aimK * 0.06 - this.landK * 0.35 - P.dodgeT * 0.3, 0));
+    const lam = d ? 40 : lerp(9.5, 5.2, clamp(spN / 5 + this.dodgeK, 0, 1)) + this.aimK * 4;
     this.pivot.lerp(target, 1 - Math.exp(-lam * dt));
 
     const sy = Math.sin(yaw), cyw = Math.cos(yaw);
@@ -386,6 +388,12 @@ export class Game {
     u.uHurt.value = P.hurtFlash * 0.8;
     u.uFlash.value = this.fx.flashLight.intensity / 480;
     u.uAimBlur.value = damp(u.uAimBlur.value, this.aimK * 0.88, 8, dt);
+    // Heat haze follows the (hot) muzzle
+    if (this.fx.heat > 0.015) {
+      const hp = P.muzzleWorld().clone().project(cam);
+      u.uHeatOrigin.value.set(clamp(hp.x * 0.5 + 0.5, 0, 1), clamp(hp.y * 0.5 + 0.5, 0, 1));
+      u.uHeat.value = this.fx.heat * (hp.z < 1 ? 1 : 0);
+    } else u.uHeat.value = 0;
 
     // Shotgun muzzle blast expanding refraction distortion ring
     if (this.blast > 0.004) {

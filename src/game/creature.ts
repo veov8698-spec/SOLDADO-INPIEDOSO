@@ -19,7 +19,16 @@ export class Creature {
   restQ: Record<string, THREE.Quaternion> = {};
   pos: THREE.Vector3;
   yaw: number;
+  readonly scale = 1.22; // ~4.75m tall x ~8.0m long — towering monolith aberration!
   flinch = 0;
+  // ---- slow head-only gaze tracking (body stays planted!) ----
+  headYaw = 0; headV = 0; headPitch = 0; headPV = 0;
+  alert = 0; alertV = 0;
+  armS = [0, 0].map(() => ({ reach: 0, rv: 0, twA: 0, twV: 0, twB: 0, twBV: 0, next: 1.5 + Math.random() * 3.5, ph: Math.random() * 6.28 }));
+  restP: Record<string, THREE.Vector3> = {};
+  dbg: Record<string, [number, number, number]> | null = null;
+  private armPos = [new V3(0.82, 2.38, 2.10), new V3(-0.82, 2.38, 2.10)];
+  private armRest = [new V3(0.27, 0.38, -0.15).normalize(), new V3(-0.27, 0.38, -0.15).normalize()];
   private mouthLocal: THREE.Vector3;
   private tmpQ = new Q4();
   private tmpE = new E3(0, 0, 0, 'YXZ');
@@ -30,6 +39,7 @@ export class Creature {
     this.yaw = yaw;
     this.holder.position.copy(this.pos);
     this.holder.rotation.y = this.yaw;
+    this.holder.scale.setScalar(this.scale);
     const ml = a.cmeta?.mouthLocal || [0, 1.92, 2.95];
     this.mouthLocal = new V3(ml[0], ml[1], ml[2]);
 
@@ -38,7 +48,7 @@ export class Creature {
     sc.traverse((o: any) => {
       if (o.isBone) {
         this.bones[o.name] = o;
-        this.restQ[o.name] = o.quaternion.clone();
+        this.restQ[o.name] = o.quaternion.clone(); this.restP[o.name] = o.position.clone();
       }
       if (o.isSkinnedMesh) {
         meshes.push(o);
@@ -65,18 +75,19 @@ export class Creature {
     this.setLOD(Math.min(i, this.lods.length - 1));
   }
 
-  /** Giant ground-to-torso 3D collision spheres covering all paws, legs, fused-human hands, maw & haunches */
+  /** Giant ground-to-torso 3D collision spheres scaled by this.scale covering all paws, legs, fused-human hands, maw & haunches */
   spheres(): [THREE.Vector3, number][] {
+    const sc = this.scale;
     const f = new V3(Math.sin(this.yaw), 0, Math.cos(this.yaw));
     const l = new V3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
     const p = this.pos;
     return [
-      [p.clone().addScaledVector(f, 0.35).add(new V3(0, 1.55, 0)), 1.65],                             // massive central thorax
-      [p.clone().addScaledVector(f, 2.45).add(new V3(0, 1.45, 0)), 1.05],                             // upper skull & lower fused human torso
-      [p.clone().addScaledVector(f, 2.75).add(new V3(0, 0.55, 0)), 0.72],                             // front grounded human arms/hands
-      [p.clone().addScaledVector(f, 0.55).addScaledVector(l, 1.65).add(new V3(0, 0.95, 0)), 0.95],    // left massive mid-leg/paw
-      [p.clone().addScaledVector(f, 0.55).addScaledVector(l, -1.65).add(new V3(0, 0.95, 0)), 0.95],   // right massive mid-leg/paw
-      [p.clone().addScaledVector(f, -1.75).add(new V3(0, 1.30, 0)), 1.35],                            // rear haunches & hind legs
+      [p.clone().addScaledVector(f, 0.35 * sc).add(new V3(0, 1.55 * sc, 0)), 1.65 * sc],                             // massive central thorax
+      [p.clone().addScaledVector(f, 2.45 * sc).add(new V3(0, 1.45 * sc, 0)), 1.05 * sc],                             // upper skull & lower fused human torso
+      [p.clone().addScaledVector(f, 2.75 * sc).add(new V3(0, 0.55 * sc, 0)), 0.72 * sc],                             // front grounded human arms/hands
+      [p.clone().addScaledVector(f, 0.55 * sc).addScaledVector(l, 1.65 * sc).add(new V3(0, 0.95 * sc, 0)), 0.95 * sc],  // left massive mid-leg/paw
+      [p.clone().addScaledVector(f, 0.55 * sc).addScaledVector(l, -1.65 * sc).add(new V3(0, 0.95 * sc, 0)), 0.95 * sc], // right massive mid-leg/paw
+      [p.clone().addScaledVector(f, -1.75 * sc).add(new V3(0, 1.30 * sc, 0)), 1.35 * sc],                            // rear haunches & hind legs
     ];
   }
 
@@ -95,7 +106,7 @@ export class Creature {
     this.flinch = Math.max(0, this.flinch - dt * 2.6);
     const toP = playerPos.clone().sub(this.pos);
     const dist = Math.hypot(toP.x, toP.z);
-    const prox = clamp(1 - (dist - 4.5) / 24.0, 0, 1);
+    const prox = clamp(1 - (dist - 4.5) / 26.0, 0, 1);
 
     creatureUniforms.uTime.value = time;
     creatureUniforms.uProx.value = prox;
@@ -106,31 +117,67 @@ export class Creature {
     const twitch = Math.pow(Math.max(0, Math.sin(time * 3.4) * Math.sin(time * 1.07 + 0.6)), 3);
     const fl = this.flinch * Math.sin(this.flinch * Math.PI * 3);
 
-    // Subtle upper-head yaw tracking toward player (tiny & clean so mouth hinge never stretches!)
+    // ================== SLOW HEAD-ONLY GAZE TRACKING (body stays rock-steady on the arena floor!) ==================
     const fwd = new V3(Math.sin(this.yaw), 0, Math.cos(this.yaw));
-    const left = new V3(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
-    const flatToP = new V3(toP.x, 0, toP.z);
-    const trackW = clamp(1 - (dist - 5.0) / 16.0, 0, 1);
-    let trackYaw = 0;
-    if (flatToP.lengthSq() > 0.01) {
-      flatToP.normalize();
-      trackYaw = clamp(Math.atan2(flatToP.dot(left), flatToP.dot(fwd)), -0.35, 0.35) * trackW;
-    }
+    const angDiff = (x: number, y: number) => { let d = (y - x) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d; };
+    const spring = (x: number, v: number, tgt: number, w: number, maxV: number) => {
+      v += (w * w * (tgt - x) - 2 * w * v) * dt; v = clamp(v, -maxV, maxV); return [x + v * dt, v] as const;
+    };
+    const want = Math.atan2(toP.x, toP.z);
+    const relFull = dist > 0.8 ? angDiff(this.yaw, want) : 0;
+    const gazeOn = clamp(1 - (dist - 6.0) / 32.0, 0, 1);
+    const HEAD_LIM = 0.28;
+    const headTgt = clamp(relFull * 0.45, -HEAD_LIM, HEAD_LIM) * gazeOn;
+    [this.headYaw, this.headV] = spring(this.headYaw, this.headV, headTgt, 1.15, 0.24);
+    const dy = playerPos.y + 1.6 - 1.9 * this.scale;
+    const pitchTgt = clamp(Math.atan2(-dy, Math.max(dist, 1.5)) * 0.55, -0.06, 0.08) * gazeOn;
+    [this.headPitch, this.headPV] = spring(this.headPitch, this.headPV, pitchTgt, 1.1, 0.14);
 
-    // 1) Subtle heavy upper ribcage breathing (feet, legs & lower jaw/fused human stay 100% locked flat on y=0 via Root!)
-    this.rot('Spine', breath * 0.028 + fl * 0.04, Math.sin(time * 0.55) * 0.015, Math.sin(time * 0.72) * 0.014);
-    this.rot('Chest', breath * 0.032 - fl * 0.05, Math.sin(time * 0.55 + 0.4) * 0.016, Math.sin(time * 0.68 + 1.0) * 0.015);
+    // 1) Heavy idle breathing ONLY on upper ribcage (torso & whole body NEVER turn!)
+    this.rot('Spine', breath * 0.028 + fl * 0.04, Math.sin(time * 0.55) * 0.010, Math.sin(time * 0.72) * 0.012);
+    this.rot('Chest', breath * 0.032 - fl * 0.05, Math.sin(time * 0.55 + 0.4) * 0.010, Math.sin(time * 0.68 + 1.0) * 0.012);
 
-    // 2) UpperJaw hinges cleanly OPEN & CLOSED over the fixed lower jaw!
-    //    Positive X rotation tips upper fangs DOWN (mouth closes cleanly!); Negative X lifts upper skull UP (gaping open!)
+    // 2) ONLY the Head / UpperJaw moves slowly to look toward the player + opens & closes to exhale vapor!
     const cycle = Math.sin(time * 1.08) * 0.72 + Math.sin(time * 2.16 - 0.7) * 0.28; // -1 (wide open) .. +1 (closed)
     const jawPitch = clamp(cycle * 0.145 - 0.015 - prox * 0.045 - twitch * 0.055 - this.flinch * 0.14, -0.24, 0.135);
-    this.rot('UpperJaw', jawPitch, trackYaw * 0.14 + Math.sin(time * 0.85) * 0.02, Math.sin(time * 0.62) * 0.022);
+    this.rot('UpperJaw', jawPitch + this.headPitch * 0.75, this.headYaw, Math.sin(time * 0.62) * 0.018);
 
-    // 3) Clawed arms sprouting from upper temples/forehead (free in air -> creepy asymmetric motion!)
-    const swL = Math.sin(time * 1.18 + 0.4), swR = Math.sin(time * 1.08 + 2.5);
-    this.rot('HornArmL', swL * 0.14 + breath * 0.06, Math.sin(time * 0.88) * 0.12, 0.05 + Math.cos(time * 1.35) * 0.13 + twitch * 0.12);
-    this.rot('HornArmR', swR * 0.14 + breath * 0.06, Math.sin(time * 0.82 + 1.8) * 0.12, -0.05 + Math.cos(time * 1.28 + 1.4) * 0.13 - twitch * 0.12);
+    // 3) Clawed upper arms: calm eerie idle breathing & subtle reaching impulse (anatomically bounded)
+    const alertTgt = clamp(1 - (dist - 7.5) / 10.0, 0, 1);
+    [this.alert, this.alertV] = spring(this.alert, this.alertV, alertTgt, 0.95, 0.4);
+    this.holder.rotation.y = this.yaw; this.holder.updateMatrixWorld(true);
+    const jawB = this.bones.UpperJaw;
+    const parQ = jawB ? jawB.getWorldQuaternion(new Q4()) : new Q4();
+    const parInv = parQ.clone().invert();
+    const tgtW = new V3(playerPos.x, playerPos.y + 1.5, playerPos.z);
+    for (let i = 0; i < 2; i++) {
+      const nm = i === 0 ? 'HornArmL' : 'HornArmR', sgn = i === 0 ? 1 : -1, st = this.armS[i], b = this.bones[nm];
+      if (!b) continue;
+      st.next -= dt; if (st.next <= 0) { st.twV += (Math.random() - 0.5) * 2.4; st.twBV += (Math.random() - 0.5) * 1.8; st.next = 2.0 + Math.random() * 4.5; }
+      st.twV += ((0 - st.twA) * 55 - st.twV * 8.0) * dt; st.twA += st.twV * dt;
+      st.twBV += ((0 - st.twB) * 40 - st.twBV * 7.0) * dt; st.twB += st.twBV * dt;
+      const drift = Math.sin(time * 0.31 + st.ph) * 0.5 + Math.sin(time * 0.77 + st.ph * 2.1) * 0.5;
+      const idleRx = Math.sin(time * 1.05 + st.ph) * 0.065 + drift * 0.07 + breath * 0.035 + st.twA * 0.09;
+      const idleRy = Math.sin(time * 0.82 + st.ph * 1.3) * 0.065 + st.twB * 0.08;
+      const idleRz = sgn * (0.04 + Math.cos(time * 1.15 + st.ph) * 0.06) + st.twA * 0.07 + twitch * 0.05 * sgn;
+      const pulse = 0.72 + 0.28 * Math.sin(time * 1.6 + st.ph * 1.7);
+      const reachT = this.alert * this.alert * (0.28 + 0.52 * pulse);
+      [st.reach, st.rv] = spring(st.reach, st.rv, reachT, 1.8, 0.9);
+      const armW = this.holder.localToWorld(this.armPos[i].clone().addScaledVector(this.armRest[i], 0.4));
+      const dW = tgtW.clone().sub(armW).normalize();
+      const dLoc = dW.clone().applyQuaternion(parInv);
+      const rest = this.armRest[i];
+      const full = new Q4().setFromUnitVectors(rest, dLoc);
+      const ang = 2 * Math.acos(clamp(full.w, -1, 1));
+      const maxAng = 0.46;
+      const w = Math.min(1, maxAng / Math.max(ang, 1e-4)) * st.reach;
+      const aim = new Q4().slerp(full, w);
+      this.tmpQ.setFromEuler(this.tmpE.set(idleRx, idleRy, idleRz, 'YXZ'));
+      b.quaternion.copy(this.restQ[nm]).premultiply(aim).multiply(this.tmpQ);
+      const ext = 0.22 * st.reach * (0.55 + 0.45 * Math.sin(time * 2.0 + st.ph));
+      const dirN = rest.clone().applyQuaternion(aim);
+      b.position.copy(this.restP[nm]).addScaledVector(dirN, Math.max(0, ext) + st.twA * 0.015);
+    }
 
     // 4) Writhing dorsal tentacles (serpentine multi-frequency waves with tip lag!)
     this.rot('TentBaseL', Math.sin(time * 1.55) * 0.16 + breath * 0.05, Math.sin(time * 1.18 + 0.5) * 0.14, Math.cos(time * 1.38) * 0.14);
@@ -143,6 +190,7 @@ export class Creature {
     this.pos.y = 0; // enforce floor contact
     this.holder.position.copy(this.pos);
     this.holder.rotation.y = this.yaw;
+    if (this.dbg) for (const k in this.dbg) this.rot(k, ...this.dbg[k]);
     this.setLodByDistance(camPos.distanceTo(this.pos), lodBias);
     this.holder.updateMatrixWorld(true);
 

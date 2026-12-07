@@ -89,6 +89,8 @@ export class Sfx {
   private ambGain: GainNode | null = null;
   private bassBoost: BiquadFilterNode | null = null;
   private satCurve!: Float32Array<ArrayBuffer>;
+  private cavern: ConvolverNode | null = null;
+  private cavernIn: GainNode | null = null;
 
   init() {
     if (this.ready) return;
@@ -140,6 +142,7 @@ export class Sfx {
     this.creatureDry.connect(this.dry);
     this.creatureWet.connect(this.wet);
 
+    this.buildCavern();
     this.ready = true;
     this.ambient();
     this.loadRealSounds();
@@ -474,38 +477,88 @@ export class Sfx {
     this.tone(95, 42, 0.3, 0.7 * power, 'sine');
   }
   fleshHit(power = 1) { this.tone(110, 38, 0.3, 0.8 * power, 'sine'); this.nz(0.2, 'lowpass', 1800, 200, 1, 0.5 * power); this.swordHit(0.35 * power); }
+  /** Large stone-cavern impulse response: discrete early reflections (walls/ceiling/gate) + dense dark exponential tail (RT60 ~4s). */
+  private buildCavern() {
+    const c = this.ctx; const sr = c.sampleRate; const len = Math.floor(sr * 4.4);
+    const ir = c.createBuffer(2, len, sr);
+    const room = [0.019, 0.031, 0.047, 0.068, 0.093, 0.127, 0.171, 0.226, 0.289]; // reflection times (s) ~ 6..100 m paths
+    for (let ch = 0; ch < 2; ch++) {
+      const d = ir.getChannelData(ch); let lp = 0, lp2 = 0;
+      for (let i = 0; i < len; i++) {
+        const t = i / sr; const env = Math.exp(-t * 1.55) * (1 - Math.exp(-t * 90));
+        // frequency-dependent decay: highs die fast, lows ring long (stone absorbs treble)
+        const n = Math.random() * 2 - 1; const k = Math.exp(-t * 0.9) * 0.55 + 0.04;
+        lp += (n - lp) * k; lp2 += (lp - lp2) * (k * 0.7 + 0.02);
+        d[i] = lp2 * env * 2.4;
+      }
+      room.forEach((tt, j) => { const idx = Math.floor((tt + (ch ? 0.0037 : 0) + (ch ? -1 : 1) * j * 0.0006) * sr); if (idx < len) { const a = (0.8 - j * 0.07) * (j % 2 ? -1 : 1); for (let q = 0; q < 14; q++) if (idx + q < len) d[idx + q] += a * Math.exp(-q * 0.35); } });
+    }
+    this.cavern = c.createConvolver(); this.cavern.buffer = ir;
+    this.cavernIn = c.createGain(); this.cavernIn.gain.value = 1;
+    const pre = c.createDelay(0.2); pre.delayTime.value = 0.034;
+    const hp = c.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 38;
+    const rg = c.createGain(); rg.gain.value = 0.95;
+    this.cavernIn.connect(pre); pre.connect(this.cavern); this.cavern.connect(hp); hp.connect(rg); rg.connect(this.master);
+  }
+
   shotgun() {
     if (!this.ready) return;
     const c = this.ctx, t = c.currentTime;
     // Duck ambient briefly under the massive 12-gauge blast
     if (this.ambGain) {
       this.ambGain.gain.cancelScheduledValues(t);
-      this.ambGain.gain.setValueAtTime(0.28, t);
-      this.ambGain.gain.linearRampToValueAtTime(1.0, t + 1.6);
+      this.ambGain.gain.setValueAtTime(0.25, t);
+      this.ambGain.gain.linearRampToValueAtTime(1.0, t + 2.2);
     }
-    // Play real recorded shotgun blast audio (+ subtle sub-bass floor punch!)
-    const playedReal = this.playSlice('shotgunBlast', 2.4, 1.25, 0.96 + Math.random() * 0.08, 0.52, 0, true);
-    if (playedReal) {
-      this.tone(68, 20, 0.48, 0.45, 'sine', 0, 0.42);
-      return;
+    // ---- shot bus: muffled body -> saturation -> [dry] + [cavern send] + [distant slap echoes] ----
+    const bus = c.createGain(); bus.gain.value = 1;
+    const body = c.createBiquadFilter(); body.type = 'lowpass'; body.frequency.setValueAtTime(5200, t); body.frequency.exponentialRampToValueAtTime(1500, t + 0.35); body.Q.value = 0.55; // dull the sharp crack
+    const thump = c.createBiquadFilter(); thump.type = 'peaking'; thump.frequency.value = 95; thump.gain.value = 7; thump.Q.value = 0.9;
+    const sat = c.createWaveShaper(); sat.curve = this.satCurve; const satG = c.createGain(); satG.gain.value = 0.62;
+    bus.connect(body); body.connect(thump); thump.connect(sat); sat.connect(satG);
+    const dry = c.createGain(); dry.gain.value = 0.66; satG.connect(dry); dry.connect(this.master);
+    // generic room send as well (existing studio reverb tail)
+    const rs = c.createGain(); rs.gain.value = 0.35; satG.connect(rs); rs.connect(this.wet);
+    // large cavern reverb (dominant tail = size of the space)
+    const cs = c.createGain(); cs.gain.value = 1.15; satG.connect(cs); if (this.cavernIn) cs.connect(this.cavernIn);
+    // distant reflections: stone walls & ceiling slap-back, progressively darker, ping-ponged L/R
+    [[0.17, -0.7, 0.34, 2400], [0.31, 0.75, 0.26, 1500], [0.52, -0.5, 0.18, 950], [0.83, 0.55, 0.12, 620]].forEach(([dt, pan, g, f]) => {
+      const d = c.createDelay(1.2); d.delayTime.value = dt;
+      const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = f; lp.Q.value = 0.5;
+      const eg = c.createGain(); eg.gain.value = g;
+      satG.connect(d); d.connect(lp); lp.connect(eg);
+      if (typeof c.createStereoPanner === 'function') { const pn = c.createStereoPanner(); pn.pan.value = pan; eg.connect(pn); pn.connect(this.master); if (this.cavernIn) pn.connect(this.cavernIn); }
+      else eg.connect(this.master);
+    });
+    const buf = this.buffers.shotgunBlast;
+    if (buf) {
+      // real recorded blast, slowed slightly (bigger bore) -> weighty
+      const src = c.createBufferSource(); src.buffer = buf; src.playbackRate.value = 0.86 + Math.random() * 0.05;
+      const g = c.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(1.15, t + 0.006);
+      src.connect(g); g.connect(bus); src.start(t, 0, Math.min(buf.duration, 2.6));
+    } else {
+      this.nz(0.5, 'lowpass', 3000, 160, 0.8, 0.8, 0, 0.7, 0.002);
     }
-    // Procedural fallback if real audio hasn't finished decoding yet
-    const shaper = c.createWaveShaper(); shaper.curve = this.satCurve;
-    const satG = c.createGain(); satG.gain.value = 0.85;
-    shaper.connect(satG); this.out(satG, 0.55);
-    for (const [f0, f1, dur, amp] of [[118, 24, 0.52, 1.0], [64, 19, 0.85, 0.95]] as const) {
-      const o = c.createOscillator(); o.type = 'sine';
-      o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur);
-      const g = c.createGain(); g.gain.setValueAtTime(0.0001, t);
-      g.gain.exponentialRampToValueAtTime(amp, t + 0.005);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-      o.connect(g); g.connect(shaper); o.start(t); o.stop(t + dur + 0.05);
-    }
-    this.nz(0.055, 'highpass', 1900, 1200, 0.7, 0.95, 0, 0.45, 0.001);
-    this.nz(0.48, 'lowpass', 3400, 145, 0.85, 1.0, 0, 0.75, 0.002);
-    this.playSlice('jumpClank', 0.28, 0.34, 0.78, 0.35, 0.012);
-    this.nz(2.3, 'lowpass', 680, 75, 0.7, 0.44, 0.05, 1.0, 0.04);
-    this.pump(0.55);
+    // --- synthesized layers to give the shot chest-thumping body ---
+    const tone = (f0: number, f1: number, dur: number, amp: number, type: OscillatorType = 'sine', delay = 0) => {
+      const o = c.createOscillator(); o.type = type; o.frequency.setValueAtTime(f0, t + delay); o.frequency.exponentialRampToValueAtTime(Math.max(12, f1), t + delay + dur);
+      const g = c.createGain(); g.gain.setValueAtTime(0.0001, t + delay); g.gain.exponentialRampToValueAtTime(amp, t + delay + 0.006); g.gain.exponentialRampToValueAtTime(0.0001, t + delay + dur);
+      o.connect(g); g.connect(bus); o.start(t + delay); o.stop(t + delay + dur + 0.05);
+    };
+    tone(96, 24, 0.7, 1.0); tone(52, 18, 1.1, 0.85); tone(150, 55, 0.22, 0.55, 'triangle');
+    const noise = (dur: number, f0: number, f1: number, amp: number, delay = 0, att = 0.004, type: BiquadFilterType = 'lowpass') => {
+      const s = c.createBufferSource(); s.buffer = this.noiseBuf; s.loop = true;
+      const f = c.createBiquadFilter(); f.type = type; f.Q.value = 0.7; f.frequency.setValueAtTime(f0, t + delay); f.frequency.exponentialRampToValueAtTime(Math.max(30, f1), t + delay + dur);
+      const g = c.createGain(); g.gain.setValueAtTime(0.0001, t + delay); g.gain.exponentialRampToValueAtTime(amp, t + delay + att); g.gain.exponentialRampToValueAtTime(0.0001, t + delay + dur);
+      s.connect(f); f.connect(g); g.connect(bus); s.start(t + delay, Math.random()); s.stop(t + delay + dur + 0.05);
+    };
+    noise(0.16, 2600, 260, 0.7);                 // muffled crack (heavily low-passed)
+    noise(0.55, 900, 90, 0.9, 0.005);            // blast body
+    noise(2.4, 420, 55, 0.5, 0.06, 0.05);        // rolling low rumble that feeds the cavern
+    // distant debris / stone ticking after the boom
+    for (let i = 0; i < 5; i++) noise(0.05, 1800 + Math.random() * 1500, 600, 0.05 + Math.random() * 0.05, 0.35 + Math.random() * 1.1, 0.002, 'bandpass');
+    this.playSlice('jumpClank', 0.22, 0.12, 0.7, 0.4, 0.015);
+    this.pump(0.62);
   }
   pump(delay = 0.5) {
     this.nz(0.09, 'bandpass', 1400, 620, 4, 0.36, delay, 0.3);

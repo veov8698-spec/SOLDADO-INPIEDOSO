@@ -130,11 +130,12 @@ export function tuneCreature(src: THREE.MeshStandardMaterial, maxAniso = 16): TH
     color: new THREE.Color(0.68, 0.59, 0.57),
     roughness: 0.74,
     metalness: 0.04,
-    clearcoat: 0.24,
-    clearcoatRoughness: 0.38,
+    clearcoat: 0.3,
+    clearcoatRoughness: 0.3,
     ior: 1.40,
-    reflectivity: 0.45,
-    envMapIntensity: 0.50,
+    reflectivity: 0.5,
+    specularIntensity: 1.0,
+    envMapIntensity: 0.95,
   });
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uTime = creatureUniforms.uTime;
@@ -158,28 +159,44 @@ export function tuneCreature(src: THREE.MeshStandardMaterial, maxAniso = 16): TH
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
         uniform float uTime; uniform float uProx;
-        varying vec3 vCreatLocal; varying vec3 vCreatNrm;`)
+        varying vec3 vCreatLocal; varying vec3 vCreatNrm;
+        float cWet = 0.0;
+        float h31(vec3 p){ p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+        float vn(vec3 x){ vec3 i = floor(x); vec3 f = fract(x); f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(mix(h31(i), h31(i + vec3(1,0,0)), f.x), mix(h31(i + vec3(0,1,0)), h31(i + vec3(1,1,0)), f.x), f.y),
+                     mix(mix(h31(i + vec3(0,0,1)), h31(i + vec3(1,0,1)), f.x), mix(h31(i + vec3(0,1,1)), h31(i + vec3(1,1,1)), f.x), f.y), f.z); }
+        float fbm3(vec3 p){ return vn(p) * 0.5 + vn(p * 2.03) * 0.25 + vn(p * 4.1) * 0.125 + vn(p * 8.3) * 0.0625; }`)
       .replace('#include <color_fragment>', `#include <color_fragment>
-        // Sinister deep cavity & underbelly horror darkening (gives grounded terrifying contrast!)
+        // ---- wet layer mask: localized pools + running drip streaks + moist undersides (never a uniform plastic coat) ----
+        float wn = fbm3(vCreatLocal * 1.35 + vec3(0.0, uTime * 0.008, 0.0));
+        float pools = smoothstep(0.50, 0.66, wn);
+        float dripCol = sin(vCreatLocal.x * 14.0 + sin(vCreatLocal.y * 3.0) * 2.0 + vCreatLocal.z * 6.0) * 0.5 + 0.5;
+        float dripLen = smoothstep(0.38, 0.62, fbm3(vec3(vCreatLocal.x * 5.0, vCreatLocal.y * 0.9 + uTime * 0.03, vCreatLocal.z * 5.0)));
+        float streak = smoothstep(0.72, 0.96, dripCol) * dripLen;
+        float under = smoothstep(0.3, -0.4, vCreatNrm.y) * 0.28;
+        cWet = clamp(pools * 0.85 + streak * 0.6 + under, 0.0, 1.0);
+        // sinister cavity darkening + wet surfaces read darker/richer
         float underShade = mix(0.56, 1.0, smoothstep(-0.45, 0.65, vCreatNrm.y));
         float lumC = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
-        diffuseColor.rgb *= underShade * mix(0.76, 1.04, smoothstep(0.08, 0.52, lumC));`)
+        diffuseColor.rgb *= underShade * mix(0.76, 1.04, smoothstep(0.08, 0.52, lumC)) * (1.0 - 0.3 * cWet);`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-        // Subtle damp organic mucus streaks (matte-damp flesh, never glossy plastic!)
-        float drip1 = sin(vCreatLocal.x * 9.5 + sin(vCreatLocal.y * 3.5 + uTime * 0.4) * 1.6) * 0.5 + 0.5;
-        float drip2 = sin(vCreatLocal.y * 7.5 + uTime * 1.05 + vCreatLocal.z * 5.0) * 0.5 + 0.5;
-        float wetStreak = smoothstep(0.42, 0.90, drip1 * 0.55 + drip2 * 0.45);
-        roughnessFactor = clamp(mix(max(roughnessFactor * 0.92, 0.62), 0.38, wetStreak), 0.36, 0.88);`)
-      .replace('#include <clearcoat_roughness_fragment>', `#include <clearcoat_roughness_fragment>
-        float slimeGlint = sin(vCreatLocal.y * 9.0 + uTime * 1.25 + vCreatLocal.x * 7.0) * 0.5 + 0.5;
-        clearcoatRoughnessFactor = clamp(mix(0.26, 0.52, slimeGlint), 0.24, 0.56);`)
+        // dry skin: broad + micro roughness variation keeps pores/wrinkles alive; wet areas collapse to a glossy film
+        float fineR = fbm3(vCreatLocal * 24.0), broadR = fbm3(vCreatLocal * 3.1 + 7.0);
+        float dryR = clamp(roughnessFactor * mix(0.80, 1.08, fineR) * mix(0.9, 1.1, broadR), 0.5, 0.94);
+        float wetR = mix(0.14, 0.30, fineR);
+        roughnessFactor = mix(dryR, wetR, smoothstep(0.12, 0.72, cWet));`)
+      .replace('#include <lights_physical_fragment>', `#include <lights_physical_fragment>
+        #ifdef USE_CLEARCOAT
+          material.clearcoat = clamp(0.08 + 0.92 * smoothstep(0.1, 0.7, cWet), 0.0, 1.0);
+          material.clearcoatRoughness = mix(0.34, 0.045, smoothstep(0.1, 0.7, cWet));
+        #endif`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
         // Very faint dark-crimson biological pulse deep inside raw fleshy folds
         float vPulse = 0.5 + 0.5 * sin(uTime * 1.8 + vCreatLocal.z * 2.4 - vCreatLocal.y * 1.8);
         float fleshy = smoothstep(0.10, 0.34, diffuseColor.r - diffuseColor.b * 0.72);
         totalEmissiveRadiance += vec3(0.18, 0.014, 0.01) * fleshy * (0.04 + 0.09 * vPulse) * (0.4 + 0.6 * uProx);`);
   };
-  m.customProgramCacheKey = () => 'creature-dark-damp-v2';
+  m.customProgramCacheKey = () => 'creature-wet-v3';
   return m;
 }
 
@@ -193,19 +210,54 @@ export function tuneArmor(m: THREE.MeshStandardMaterial, maxAniso = 16) {
   m.metalness = 1.0;
   m.normalScale.set(1.15, 1.15);
   m.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', `#include <common>
+        varying vec3 vArmP; varying vec3 vArmN;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        vArmP = position; vArmN = objectNormal;`);
     sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>
+        varying vec3 vArmP; varying vec3 vArmN;
+        float aGrime = 0.0, aEdge = 0.0, aSc = 0.0, aDent = 0.0, aNB = 0.5, aCloth = 0.0; vec3 aDc0 = vec3(0.0);
+        float ah31(vec3 p){ p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+        float avn(vec3 x){ vec3 i = floor(x); vec3 f = fract(x); f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(mix(ah31(i), ah31(i + vec3(1,0,0)), f.x), mix(ah31(i + vec3(0,1,0)), ah31(i + vec3(1,1,0)), f.x), f.y),
+                     mix(mix(ah31(i + vec3(0,0,1)), ah31(i + vec3(1,0,1)), f.x), mix(ah31(i + vec3(0,1,1)), ah31(i + vec3(1,1,1)), f.x), f.y), f.z); }
+        float afbm(vec3 p){ return avn(p) * 0.5 + avn(p * 2.03) * 0.25 + avn(p * 4.1) * 0.125; }`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        {
+          // ---- industrial wear: procedural grime, scratches, impact dents & edge wear (object space, never swims) ----
+          aDc0 = diffuseColor.rgb;
+          vec3 ap = vArmP * 100.0;                       // ~model units; +Z = up for the soldier mesh
+          aCloth = smoothstep(0.18, 0.45, diffuseColor.r - max(diffuseColor.g, diffuseColor.b));
+          aNB = afbm(ap * 9.0); float nF = afbm(ap * 38.0);
+          float low = smoothstep(0.62, 0.04, ap.z);       // dirt climbs from the boots
+          float up = smoothstep(0.1, 0.9, normalize(vArmN).z);   // dust settles on upward facing plates
+          aGrime = clamp(low * 0.75 + smoothstep(0.5, 0.82, aNB) * 0.42 + up * 0.12, 0.0, 1.0);
+          aSc = smoothstep(0.80, 0.97, avn(vec3(ap.x * 90.0, ap.y * 6.0, ap.z * 9.0))) + smoothstep(0.82, 0.97, avn(vec3(ap.x * 7.0, ap.y * 80.0, ap.z * 12.0)));
+          aSc = clamp(aSc, 0.0, 1.0);
+          aDent = smoothstep(0.90, 0.985, avn(ap * 24.0)) * smoothstep(0.35, 0.65, aNB);
+          float curv = length(fwidth(normalize(vArmN))) / (length(fwidth(ap)) + 1e-5);
+          aEdge = smoothstep(16.0, 52.0, curv) * smoothstep(0.30, 0.7, nF + 0.15);
+          float w = 1.0 - aCloth;
+          vec3 grimeCol = vec3(0.32, 0.30, 0.29);
+          diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * grimeCol * 2.5, aGrime * (0.14 + 0.20 * nF) * w);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.62, 0.60, 0.58), aEdge * 0.42 * w * (1.0 - aGrime * 0.4));
+          diffuseColor.rgb += vec3(0.05) * aSc * w;
+          diffuseColor.rgb *= 1.0 - 0.08 * aDent * w;
+        }`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-        // Give metallic armor plates a subtle polished steel sheen (leave crimson cloth matte)
-        float isCloth = smoothstep(0.18, 0.45, diffuseColor.r - max(diffuseColor.g, diffuseColor.b));
-        roughnessFactor = mix(clamp(roughnessFactor * 0.78, 0.22, 0.92), clamp(roughnessFactor * 1.08, 0.65, 1.0), isCloth);`)
+        // Metallic plates: clean brushed steel with subtle wear (no heavy black blotches)
+        roughnessFactor = mix(clamp(roughnessFactor * 0.78, 0.22, 0.92), clamp(roughnessFactor * 1.08, 0.65, 1.0), aCloth);
+        roughnessFactor = mix(clamp(roughnessFactor + (aNB - 0.5) * 0.18 + aGrime * 0.14 - aEdge * 0.22 - aSc * 0.16, 0.22, 0.96), roughnessFactor, aCloth);`)
       .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>
-        float isClothM = smoothstep(0.18, 0.45, diffuseColor.r - max(diffuseColor.g, diffuseColor.b));
-        metalnessFactor = mix(clamp(metalnessFactor * 1.15 + 0.14, 0.0, 0.95), metalnessFactor * 0.2, isClothM);`)
+        metalnessFactor = mix(clamp(metalnessFactor * 1.15 + 0.14, 0.0, 0.95), metalnessFactor * 0.2, aCloth);
+        metalnessFactor = mix(clamp(metalnessFactor - aGrime * 0.22 * (1.0 - aEdge), 0.0, 1.0), metalnessFactor, aCloth);`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-        { vec3 dc = diffuseColor.rgb; float warm = smoothstep(0.5, 0.85, dc.r) * smoothstep(0.22, 0.5, dc.g) * (1.0 - smoothstep(0.18, 0.5, dc.b));
+        { vec3 dc = aDc0; float warm = smoothstep(0.5, 0.85, dc.r) * smoothstep(0.22, 0.5, dc.g) * (1.0 - smoothstep(0.18, 0.5, dc.b));
           totalEmissiveRadiance += vec3(1.0, 0.55, 0.12) * warm * 7.0; }`);
   };
-  m.customProgramCacheKey = () => 'armor-amber-steel';
+  m.customProgramCacheKey = () => 'armor-worn-v2';
 }
 
 export function enemyMaterial(base: THREE.MeshStandardMaterial) {

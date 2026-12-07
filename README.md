@@ -26,3 +26,14 @@ npm run dev
 - `RMB` — Mirar · `LMB` — Atirar · `R` — Recarregar
 - `1` — Sacar / guardar espada nas costas · `Q` / `E` — Golpes de espada
 - `2` / `X` — Guardar / sacar armas · `P` — Opções & Otimização
+
+## Refinamento cinematográfico (v2)
+- **Locomoção semi-robótica:** sobreposição aditiva de quadril/tronco/coxas com ondas "quase quadradas" suavizadas (permanências mecânicas com transições orgânicas), contra-rotação do tronco, balanço de peso e pulso hidráulico a cada passo.
+- **Poeira e faíscas nos passos** (`fx.footDust`, `fx.metalSparks`), discretas e ocasionais.
+- **Escopeta presa ao quadril:** suporte soldado ao frame do osso `Hips` (`src/game/armorparts.ts`), com cápsula de colisão para a capa passar por cima da arma.
+- **Criatura:** cabeça → tronco → corpo giram em cadeia (molas amortecidas com limites anatômicos); braços com repouso, contrações, alerta gradual e alcance limitado (rotação em cone + extensão máxima de 0,30 m, corpo rígido que preserva o volume); pele com camada úmida localizada (poças, escorridos, rugosidade variável, clearcoat modulado).
+- **Áudio da escopeta:** corpo grave abafado, saturação, reverberação de caverna por convolução (IR procedural ~4 s), ecos de paredes e retumbo longo.
+- **Cenário:** caverna-templo com tochas (luzes vermelhas animadas), spot vermelho com sombras carmesim, feixe de luz fria, névoa volumétrica em camadas, rio vermelho, oclusão por blobs de contato + GTAO reforçado.
+- **Disparo:** clarão com formas/duração aleatórias, jato de chamas em gradiente, brasas, resíduos, fumaça, luz dinâmica e distorção térmica em pós-processamento.
+- **Armadura:** ombreiras em camadas, joelheiras, braçadeiras, parafusos, pistões hidráulicos funcionais e shader de desgaste (riscos, sujeira, amassados, desgaste de bordas).
+- **Câmera** mais próxima (2,0 m) e mais suave.

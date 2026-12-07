@@ -4,13 +4,22 @@ export const SWORD_SCALE = 0.62;
 export const SHOTGUN_SCALE = 0.8;
 export const ROOM = { half: 30, height: 20 };
 
-export const OBSTACLES = [
+export interface Obstacle { x: number; z: number; hx: number; hz: number; h: number; deco?: boolean }
+export const OBSTACLES: Obstacle[] = [
   { x: 11, z: -7, hx: 2.4, hz: 2.4, h: 1.5 },
   { x: -15, z: 9, hx: 1.2, hz: 1.2, h: 20 },
   { x: 17, z: 15, hx: 3.2, hz: 0.7, h: 2.4 },
   { x: -9, z: -17, hx: 1.8, hz: 1.8, h: 1.1 },
   { x: -22, z: -6, hx: 0.9, hz: 4.0, h: 3.0 },
 ];
+/** Stone braziers (torches) scattered around the ruined temple cavern. Each one is also a collision pillar. */
+export const TORCHES = [
+  { x: -12, z: -3 }, { x: 13, z: 2.5 }, { x: -6.5, z: 16 }, { x: 7.5, z: 19 },
+  { x: -24, z: 19 }, { x: 24, z: -13 }, { x: -20, z: -23 }, { x: 4, z: -26 },
+];
+for (const t of TORCHES) OBSTACLES.push({ x: t.x, z: t.z, hx: 0.55, hz: 0.55, h: 2.0, deco: true });
+// temple gate (back wall, behind the creature): flanking pillars + stair block
+OBSTACLES.push({ x: -7, z: 27.4, hx: 1.7, hz: 1.7, h: 13, deco: true }, { x: 7, z: 27.4, hx: 1.7, hz: 1.7, h: 13, deco: true }, { x: 0, z: 28.4, hx: 5.3, hz: 1.6, h: 1.4, deco: true });
 
 export type QualityPreset = 'low' | 'medium' | 'high' | 'ultra';
 

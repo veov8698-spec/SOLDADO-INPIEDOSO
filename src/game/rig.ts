@@ -32,6 +32,7 @@ export interface HandSpec {
   off: THREE.Vector3; q: THREE.Quaternion; hold: number; // weapon grip target relative to shoulder joint (chest frame) + equip weight 0..1
   hOff: THREE.Vector3; hQ: THREE.Quaternion;              // holster frame relative to chest joint (chest frame)
   gripAlt?: number; free?: number;                         // reload: 0..1 palm on receiver / 0..1 weapon airborne (tossed)
+  hBone?: 'Hips' | 'Chest';                                // skeleton frame the holster is welded to (Hips = belt/waist mount)
 }
 export const makeHand = (): HandSpec => ({ off: new V3(), q: new Q4(), hold: 1, hOff: new V3(), hQ: new Q4() });
 
@@ -142,6 +143,13 @@ class Cloth {
     const flare = clamp(speed / 4.4, 0, 1);
     const invChestQ = chestQ.clone().invert();
     const rPelvis = 0.16 * k, rThigh = 0.12 * k, rShin = 0.10 * k;
+    // Waist holster accessory capsule (always present) + holstered shotgun capsule (active whenever gun sits in holster!)
+    const hc = this.ch.holCap; const holOn = hc.on; const rHol = hc.r * k;
+    const holA = new V3().copy(hc.a).applyQuaternion(this.ch.hipsFrameQ).add(this.ch.hipsFrameP).multiplyScalar(k).applyMatrix4(hm);
+    const holB = new V3().copy(hc.b).applyQuaternion(this.ch.hipsFrameQ).add(this.ch.hipsFrameP).multiplyScalar(k).applyMatrix4(hm);
+    const gc = this.ch.gunCap; const gunOn = gc.on && this.ch.gunHolstered; const rGun = gc.r * k;
+    const gunA = T.v4.copy(gc.a).applyQuaternion(this.ch.hipsFrameQ).add(this.ch.hipsFrameP).multiplyScalar(k).applyMatrix4(hm).clone();
+    const gunB = T.v5.copy(gc.b).applyQuaternion(this.ch.hipsFrameQ).add(this.ch.hipsFrameP).multiplyScalar(k).applyMatrix4(hm).clone();
     const maxStep = 0.048 * k; // fluid supple fabric motion while preventing recoil explosions!
     // Organic world-space atmospheric breeze with shifting gusts (keeps cape softly billowing even while idle!)
     const windAng = Math.sin(this.t * 0.27) * 0.72 + 0.55;
@@ -221,11 +229,44 @@ class Cloth {
             pp.x += (p.x - ox) * 0.75; pp.y += (p.y - oy) * 0.75; pp.z += (p.z - oz) * 0.75;
           }
           collideCapsule(p, pp, cp.hips, cp.spine, rPelvis, cp.back);
+          if (holOn) collideCapsule(p, pp, holA, holB, rHol, cp.back);
+          if (gunOn) collideCapsule(p, pp, gunA, gunB, rGun, cp.back);
           collideCapsule(p, pp, cp.tl, cp.sl, rThigh, cp.back);
           collideCapsule(p, pp, cp.tr, cp.sr, rThigh, cp.back);
           collideCapsule(p, pp, cp.sl, cp.fl, rShin, cp.back);
           collideCapsule(p, pp, cp.sr, cp.fr, rShin, cp.back);
           if (p.y < 0.04) { p.y = 0.04; if (pp.y < 0.04) pp.y = 0.04; }
+        }
+        // Mid-segment capsule checks so cloth spans between rows drape cleanly OVER holster + holstered weapon without chord clipping!
+        if (holOn || gunOn) {
+          for (let c = 0; c < this.cols; c++) for (let r = 1; r < this.rows; r++) {
+            const aP = this.P[c][r - 1], bP = this.P[c][r];
+            const apP = this.Pp[c][r - 1], bpP = this.Pp[c][r];
+            for (const frac of [0.36, 0.64]) {
+              const mP = T.v1.copy(aP).lerp(bP, frac);
+              const pushSpan = (capA: THREE.Vector3, capB: THREE.Vector3, capR: number) => {
+                const ab = T.v4.copy(capB).sub(capA);
+                const l2 = ab.lengthSq();
+                const tC = l2 > 1e-6 ? clamp(T.v5.copy(mP).sub(capA).dot(ab) / l2, 0, 1) : 0;
+                const cl = T.v4.multiplyScalar(tC).add(capA);
+                const df = T.v5.copy(mP).sub(cl);
+                const dist = df.length();
+                if (dist < capR) {
+                  if (dist > 1e-4) df.divideScalar(dist); else df.copy(cp.back);
+                  if (df.dot(cp.back) < 0.3) df.addScaledVector(cp.back, 0.75).normalize();
+                  const push = capR - dist;
+                  const wA0 = r - 1 === 0 ? 0 : 1 - frac;
+                  const wSum = wA0 + frac || 1;
+                  const wA = wA0 / wSum, wB = frac / wSum;
+                  aP.addScaledVector(df, push * wA); bP.addScaledVector(df, push * wB);
+                  apP.addScaledVector(df, push * wA * 0.75); bpP.addScaledVector(df, push * wB * 0.75);
+                  mP.copy(aP).lerp(bP, frac);
+                }
+              };
+              if (holOn) pushSpan(holA, holB, rHol);
+              if (gunOn) pushSpan(gunA, gunB, rGun);
+            }
+          }
         }
       }
     }
@@ -461,6 +502,14 @@ export class Character {
   woff = { L: new V3(), R: new V3(), Lv: new V3(), Rv: new V3() };
   onStep: ((foot: 'L' | 'R', power: number) => void) | null = null;
   chestPos = new V3(); chestQ = new Q4(); chestWQ = new Q4();
+  hipsFrameP = new V3(); hipsFrameQ = new Q4();
+  /** hips-local capsules of waist holster accessory + holstered shotgun for cape collision */
+  holCap = { a: new V3(), b: new V3(), r: 0.088, on: false };
+  gunCap = { a: new V3(), b: new V3(), r: 0.095, on: false };
+  gunHolstered = false;
+  holsterVis: THREE.Group | null = null;
+  stepGlow = 0;
+  mech = { roll: 0, yaw: 0, pitch: 0, sway: 0, pulse: 0 };
   footW = { L: 0, R: 0 };
   idleT = 0; twitch = { v: 0, y: 0, nextAt: 2 };
   len: Record<string, number> = {};
@@ -570,8 +619,12 @@ export class Character {
   private placeHand(side: 'L' | 'R', spec: HandSpec, weapon: THREE.Object3D | null) {
     const up = this.bones['UpperArm' + side], fa = this.bones['ForeArm' + side], hd = this.bones['Hand' + side];
     const e = sstep(0, 1, spec.hold);
-    const holPos = spec.hOff.clone().applyQuaternion(this.chestQ).add(this.chestPos);
-    const holQ = this.chestQ.clone().multiply(spec.hQ);
+    if (side === 'R') this.gunHolstered = e < 0.72;
+    // Holster frame: welded to the HIPS skeleton frame (belt mount) so the shotgun follows pelvis/waist motion 1:1
+    const useHips = spec.hBone === 'Hips';
+    const hfP = useHips ? this.hipsFrameP : this.chestPos, hfQ = useHips ? this.hipsFrameQ : this.chestQ;
+    const holPos = spec.hOff.clone().applyQuaternion(hfQ).add(hfP);
+    const holQ = hfQ.clone().multiply(spec.hQ);
 
     if (e < 0.005) {
       // Weapon holstered (e.g. sword on the back!): keep 100% Mixamo arm animation untouched!
@@ -701,12 +754,29 @@ export class Character {
       const stepWrap = (foot: 'L' | 'R', pw: number) => {
         // Heavy boot-stomp weight settle into the concrete floor on every foot plant!
         S.stompV -= 0.42 * pw;
+        this.mech.pulse = Math.min(1, this.mech.pulse + 0.55 + 0.4 * pw);
         this.onStep?.(foot, pw);
       };
       this.loco.step(p, this.bones, hipsOff, stepWrap);
       // Heavy foot-plant compression spring
       S.stompV += ((-S.stomp) * 95 - S.stompV * 13) * dt;
       S.stomp = clamp(S.stomp + S.stompV * dt, -0.026, 0.01);
+
+      // ---- SEMI-ROBOTIC GAIT OVERLAY: weighty servo-driven pelvis/torso with organic easing (never rigid or locked) ----
+      const gw = this.gaitW * (p.grounded ? 1 : 0);
+      const ph2 = this.phase * Math.PI * 2;
+      // soft-square wave: holds near the extremes (mechanical dwell) but always eased (organic transitions)
+      const sq = (x: number) => Math.tanh(1.7 * Math.sin(x)) / Math.tanh(1.7);
+      const sq2 = (x: number) => Math.tanh(1.7 * Math.sin(x + 1.1)) / Math.tanh(1.7);
+      const walkAmt = gw * (1 - run * 0.35);
+      this.mech.roll = damp(this.mech.roll, sq(ph2) * 0.052 * walkAmt, 16, dt);
+      this.mech.yaw = damp(this.mech.yaw, sq(ph2) * 0.060 * walkAmt, 16, dt);
+      this.mech.pitch = damp(this.mech.pitch, (0.032 + 0.018 * Math.abs(sq2(ph2 * 2))) * gw + run * 0.03 * gw, 12, dt);
+      this.mech.sway = damp(this.mech.sway, sq(ph2) * 0.0105 * gw, 14, dt);
+      hipsOff.x += this.mech.sway;
+      // hydraulic servo "settle" on each plant (short asymmetric pulse) -> small extra hips drop
+      this.mech.pulse = Math.max(this.mech.pulse - dt * 5.5, 0);
+      hipsOff.y -= this.mech.pulse * 0.0095;
 
       const drop = p.crouch + p.landT * 0.10 + p.dodge * 0.10 - S.stomp;
       hipsOff.y -= drop;
@@ -748,11 +818,14 @@ export class Character {
       const cIdlePitch = -breath * 0.026 * idleW;
       const cIdleYaw = shift * 0.025 * idleW;
 
-      if (Math.abs(extraLean) > 1e-4 || Math.abs(p.hipsYaw + hIdleYaw) > 1e-4 || Math.abs(hIdleRoll) > 1e-4) {
-        this.d('Hips', extraLean * 0.35, p.hipsYaw + hIdleYaw, S.roll * 0.3 + hIdleRoll);
+      const mc = this.mech;
+      this.d('Hips', extraLean * 0.35 + mc.pitch * 0.30, p.hipsYaw + hIdleYaw + mc.yaw * 0.55, S.roll * 0.3 + hIdleRoll + mc.roll);
+      // torso counter-rotates against the pelvis (distributes weight through the heavy cuirass)
+      this.d('Spine', extraLean * 0.3 + (p.chestPitch + cIdlePitch) * 0.38 + S.pitch * 0.32 + mc.pitch * 0.35, (p.chestYaw + cIdleYaw + aimStrafeCY) * 0.44 - mc.yaw * 0.40, S.roll * 0.3 + cRoll * 0.45 - mc.roll * 0.55);
+      this.d('Chest', extraLean * 0.35 + (p.chestPitch + cIdlePitch) * 0.62 + S.pitch * 0.48 + mc.pitch * 0.40, (p.chestYaw + cIdleYaw + aimStrafeCY) * 0.56 - mc.yaw * 0.34, S.roll * 0.4 + cRoll * 0.55 - mc.roll * 0.35);
+      if (gw > 0.02) { // heavy leg-load: thighs rotate slightly outward & feet stay planted
+        this.d('ThighL', -mc.pitch * 0.18, -mc.yaw * 0.33, -mc.roll * 0.6); this.d('ThighR', -mc.pitch * 0.18, -mc.yaw * 0.33, -mc.roll * 0.6);
       }
-      this.d('Spine', extraLean * 0.3 + (p.chestPitch + cIdlePitch) * 0.38 + S.pitch * 0.32, (p.chestYaw + cIdleYaw + aimStrafeCY) * 0.44, S.roll * 0.3 + cRoll * 0.45);
-      this.d('Chest', extraLean * 0.35 + (p.chestPitch + cIdlePitch) * 0.62 + S.pitch * 0.48, (p.chestYaw + cIdleYaw + aimStrafeCY) * 0.56, S.roll * 0.4 + cRoll * 0.55);
       const tot = extraLean + p.chestPitch + cIdlePitch + S.pitch;
       const hYaw = (p.headYaw ?? 0) + scan * 0.14 * idleW + S.hy * (p.aiming ? 0.06 : 0.35);
       const hPitch = (p.headPitch ?? 0) - tot * 0.35 + breath * 0.022 * idleW;
@@ -801,6 +874,11 @@ export class Character {
     this.wpos(this.bones.Chest, this.chestPos);
     this.bones.Chest.getWorldQuaternion(this.chestWQ);
     this.chestQ.copy(this.chestWQ).multiply(this.restWQ.Chest.clone().invert());
+
+    // Hips (belt) frame: used by the waist holster so the shotgun is rigidly welded to the pelvis
+    this.wpos(this.bones.Hips, this.hipsFrameP);
+    this.hipsFrameQ.copy(this.bones.Hips.getWorldQuaternion(T.q1)).multiply(T.q2.copy(this.restWQ.Hips).invert());
+    if (this.holsterVis) { this.holsterVis.position.copy(this.hipsFrameP); this.holsterVis.quaternion.copy(this.hipsFrameQ); }
 
     // Weapon inertia springs (chest-frame, heavy lag)
     for (const side of ['L', 'R'] as const) {
