@@ -128,14 +128,14 @@ export function tuneCreature(src: THREE.MeshStandardMaterial, maxAniso = 16): TH
     roughnessMap: src.roughnessMap,
     metalnessMap: src.metalnessMap,
     color: new THREE.Color(0.68, 0.59, 0.57),
-    roughness: 0.74,
+    roughness: 0.78,
     metalness: 0.04,
-    clearcoat: 0.3,
-    clearcoatRoughness: 0.3,
-    ior: 1.40,
-    reflectivity: 0.5,
-    specularIntensity: 1.0,
-    envMapIntensity: 0.95,
+    clearcoat: 0.25,
+    clearcoatRoughness: 0.32,
+    ior: 1.38,
+    reflectivity: 0.42,
+    specularIntensity: 0.75,
+    envMapIntensity: 0.85,
   });
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uTime = creatureUniforms.uTime;
@@ -184,15 +184,15 @@ export function tuneCreature(src: THREE.MeshStandardMaterial, maxAniso = 16): TH
         float lumC = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
         diffuseColor.rgb *= underShade * mix(0.76, 1.04, smoothstep(0.08, 0.52, lumC)) * (1.0 - 0.3 * cWet);`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-        // dry skin: broad + micro roughness variation keeps pores/wrinkles alive; wet areas collapse to a glossy film
-        float fineR = fbm3(vCreatLocal * 24.0), broadR = fbm3(vCreatLocal * 3.1 + 7.0);
-        float dryR = clamp(roughnessFactor * mix(0.80, 1.08, fineR) * mix(0.9, 1.1, broadR), 0.5, 0.94);
-        float wetR = mix(0.14, 0.30, fineR);
-        roughnessFactor = mix(dryR, wetR, smoothstep(0.12, 0.72, cWet));`)
+        // dry skin: broad + micro roughness variation; wet areas stay silky-moist without harsh subpixel sparkle fireflies
+        float fineR = fbm3(vCreatLocal * 20.0), broadR = fbm3(vCreatLocal * 3.1 + 7.0);
+        float dryR = clamp(roughnessFactor * mix(0.84, 1.08, fineR) * mix(0.92, 1.08, broadR), 0.54, 0.95);
+        float wetR = mix(0.24, 0.38, fineR);
+        roughnessFactor = mix(dryR, wetR, smoothstep(0.14, 0.74, cWet));`)
       .replace('#include <lights_physical_fragment>', `#include <lights_physical_fragment>
         #ifdef USE_CLEARCOAT
-          material.clearcoat = clamp(0.08 + 0.92 * smoothstep(0.1, 0.7, cWet), 0.0, 1.0);
-          material.clearcoatRoughness = mix(0.34, 0.045, smoothstep(0.1, 0.7, cWet));
+          material.clearcoat = clamp(0.06 + 0.72 * smoothstep(0.14, 0.74, cWet), 0.0, 0.85);
+          material.clearcoatRoughness = mix(0.38, 0.18, smoothstep(0.14, 0.74, cWet));
         #endif`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
         // Very faint dark-crimson biological pulse deep inside raw fleshy folds + visceral shotgun wound impact flash!

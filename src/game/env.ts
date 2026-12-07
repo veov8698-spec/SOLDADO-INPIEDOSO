@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { asset, OBSTACLES, ROOM, TORCHES } from './config';
+import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
+import { asset, BRICK_PILLARS, CREATURE_ALTAR, OBSTACLES, ROOM, TORCHES } from './config';
 
 // ---------------------------------------------------------------------------------------------
 //  Organic cavern sanctuary: real CC0 rock/mud/moss/organic PBR maps, flesh mounds, slime pools, bubbles
@@ -50,6 +51,91 @@ function waterNormal(S = 256) {
   const t = new THREE.DataTexture(d, S, S, THREE.RGBAFormat); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.needsUpdate = true; return t;
 }
 
+function moonTexture(S = 256) {
+  const c = document.createElement('canvas'); c.width = c.height = S; const g = c.getContext('2d')!;
+  g.fillStyle = '#c8cdd4'; g.fillRect(0, 0, S, S);
+  const f = fbmField(S, 3, 211, 5, 0.54);
+  const img = g.getImageData(0, 0, S, S);
+  for (let i = 0; i < S * S; i++) {
+    const n = f[i];
+    const mare = Math.max(0, Math.min(1, (n - 0.35) / 0.38));
+    const v = 132 + mare * 92;
+    img.data[i * 4] = v * 0.98; img.data[i * 4 + 1] = v * 0.99; img.data[i * 4 + 2] = v * 1.03; img.data[i * 4 + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+
+const BLOOD_WATER_SHADER = {
+  uniforms: {
+    color: { value: null as any },
+    tDiffuse: { value: null as any },
+    textureMatrix: { value: null as any },
+    uTime: { value: 0 },
+  },
+  vertexShader: `
+    uniform mat4 textureMatrix;
+    varying vec4 vUv;
+    varying vec2 vPlaneUv;
+    varying vec3 vWorldPos;
+    void main() {
+      vUv = textureMatrix * vec4(position, 1.0);
+      vPlaneUv = uv;
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vWorldPos = wp.xyz;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: `
+    uniform vec3 color;
+    uniform sampler2D tDiffuse;
+    uniform float uTime;
+    varying vec4 vUv;
+    varying vec2 vPlaneUv;
+    varying vec3 vWorldPos;
+    float waveF(vec2 p, float t) {
+      float w1 = sin(p.x * 1.05 - t * 1.15 + sin(p.y * 1.45) * 0.75);
+      float w2 = cos(p.y * 1.75 + p.x * 0.65 - t * 0.85);
+      float w3 = sin((p.x - p.y) * 2.1 - t * 1.45) * 0.45;
+      return w1 * 0.5 + w2 * 0.35 + w3 * 0.25;
+    }
+    void main() {
+      vec2 wp = vWorldPos.xz;
+      float wA = waveF(wp, uTime);
+      float wB = waveF(wp + vec2(0.18, 0.22), uTime);
+      vec2 grad = vec2(wB - wA, waveF(wp + vec2(-0.2, 0.2), uTime) - wA);
+      vec2 ripple = grad * 0.095 + vec2(wA * 0.008, (wB - wA) * 0.01);
+
+      vec4 proj = vUv;
+      proj.xy += ripple * proj.w;
+      vec3 refl = texture2DProj(tDiffuse, proj).rgb;
+      // Soft liquid blur pass to keep planar reflections smooth without pixel sparkle
+      vec2 eps = vec2(0.006, 0.006) * proj.w;
+      refl = refl * 0.46
+        + texture2DProj(tDiffuse, proj + vec4(eps.x, 0.0, 0.0, 0.0)).rgb * 0.18
+        + texture2DProj(tDiffuse, proj - vec4(eps.x, 0.0, 0.0, 0.0)).rgb * 0.18
+        + texture2DProj(tDiffuse, proj + vec4(0.0, eps.y, 0.0, 0.0)).rgb * 0.09
+        + texture2DProj(tDiffuse, proj - vec4(0.0, eps.y, 0.0, 0.0)).rgb * 0.09;
+      refl = min(refl, vec3(1.10));
+
+      vec3 V = normalize(cameraPosition - vWorldPos);
+      vec3 N = normalize(vec3(-grad.x * 0.35, 1.0, -grad.y * 0.35));
+      float fres = 0.24 + 0.58 * pow(1.0 - max(dot(N, V), 0.04), 2.5);
+
+      // Thick dark crimson fluid body + subtle organic current swirls
+      float flow = 0.5 + 0.5 * sin(wp.x * 0.85 - uTime * 0.9 + sin(wp.y * 1.9 + uTime * 0.4) * 1.2);
+      vec3 bloodBase = mix(vec3(0.042, 0.005, 0.006), vec3(0.105, 0.016, 0.014), flow * 0.65);
+      // Warm moon-tint edge sheen without harsh point sparkle
+      vec3 col = mix(bloodBase, refl * vec3(0.86, 0.72, 0.70) + bloodBase * 0.35, fres);
+      col += vec3(0.05, 0.012, 0.01) * smoothstep(0.35, 0.95, wA * 0.5 + 0.5);
+
+      // Organic tapered stream banks (dissolves smoothly over stone, zero hard rectangle cut!)
+      float bankNoise = sin(wp.x * 1.15) * 0.075 + sin(wp.x * 2.9 + 1.4) * 0.04;
+      float margin = 0.5 - abs(vPlaneUv.y - 0.5);
+      float edgeAlpha = smoothstep(0.02, 0.24 + bankNoise, margin);
+      gl_FragColor = vec4(col, edgeAlpha * 0.94);
+    }`,
+};
+
 function bannerTexture() {
   const c = document.createElement('canvas'); c.width = 256; c.height = 512; const g = c.getContext('2d')!;
   const gr = g.createLinearGradient(0, 0, 0, 512); gr.addColorStop(0, '#5a0d0f'); gr.addColorStop(1, '#2a0508'); g.fillStyle = gr; g.fillRect(0, 0, 256, 512);
@@ -90,10 +176,10 @@ float h(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float n(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h(i), h(i + vec2(1,0)), f.x), mix(h(i + vec2(0,1)), h(i + vec2(1,1)), f.x), f.y); }
 float fbm(vec2 p){ return n(p) * 0.5 + n(p * 2.1 + 7.0) * 0.28 + n(p * 4.3 + 3.0) * 0.14; }
 void main(){
-  vec2 q = vW * 0.085 + vec2(uTime * 0.012, -uTime * 0.008);
-  float d = fbm(q + fbm(q * 1.7 + uTime * 0.01) * 0.9);
-  float a = smoothstep(0.38, 0.78, d) * uAmt * 0.82 * smoothstep(0.4, 3.5, vD);
-  gl_FragColor = vec4(vec3(0.14, 0.13, 0.15) * a * 1.25, a);
+  vec2 q = vW * 0.075 + vec2(uTime * 0.010, -uTime * 0.007);
+  float d = fbm(q + fbm(q * 1.6 + uTime * 0.008) * 0.85);
+  float a = smoothstep(0.42, 0.82, d) * uAmt * 0.34 * smoothstep(0.6, 4.2, vD);
+  gl_FragColor = vec4(vec3(0.11, 0.11, 0.13) * a, a);
 }`;
 const MIST_VS = `varying vec2 vW; varying float vD; void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xz; vec4 mv = viewMatrix * w; vD = -mv.z; gl_Position = projectionMatrix * mv; }`;
 
@@ -109,9 +195,14 @@ export class Studio {
   torchLights: THREE.PointLight[] = [];
   private flameMat!: THREE.ShaderMaterial;
   private mistMats: THREE.ShaderMaterial[] = [];
-  private waterMat!: THREE.MeshStandardMaterial;
+  private waterReflector!: Reflector;
   private slimePoolMats: THREE.MeshPhysicalMaterial[] = [];
+  private fleshLiveUniforms = { uTime: { value: 0 } };
+  private moonMesh!: THREE.Mesh;
+  private moonCloudMat!: THREE.MeshBasicMaterial;
+  private holeRedLight!: THREE.SpotLight;
   private cysts: { m: THREE.Mesh; baseS: THREE.Vector3; speed: number; phase: number }[] = [];
+  private organicMounds: { m: THREE.Mesh; baseS: THREE.Vector3; ph: number; sp: number }[] = [];
   private tendons: { m: THREE.Mesh; baseRx: number; baseRz: number; ph: number; sp: number }[] = [];
   private bubbles: { m: THREE.Mesh; x: number; y0: number; z: number; maxR: number; age: number; dur: number; rise: number }[] = [];
   private banners: THREE.Mesh[] = [];
@@ -163,13 +254,37 @@ export class Studio {
     { const p = floorGeo.attributes.position as THREE.BufferAttribute; for (let i = 0; i < p.count; i++) { const x = p.getX(i), z = p.getZ(i); p.setY(i, Math.max(0, (Math.sin(x * 0.7) * Math.sin(z * 0.63) + Math.sin(x * 1.9 + z * 1.3) * 0.4)) * 0.035 * (Math.abs(z) > 6 ? 1 : 0.2)); } floorGeo.computeVertexNormals(); }
     const floor = new THREE.Mesh(floorGeo, floorMat); floor.receiveShadow = true; this.group.add(floor);
 
-    // dark viscous organic stream cutting across the cavern
+    // ---------- ALTAR UNDER CREATURE (same realistic floor PBR stone!) ----------
+    {
+      const A = CREATURE_ALTAR;
+      const step1 = new THREE.Mesh(new THREE.BoxGeometry((A.rx + A.step) * 2, A.h * 0.5, (A.rz + A.step) * 2, 10, 2, 10), floorMat);
+      step1.position.set(A.x, A.h * 0.25, A.z); step1.castShadow = true; step1.receiveShadow = true; this.group.add(step1);
+      const topAltar = new THREE.Mesh(new THREE.BoxGeometry(A.rx * 2, A.h * 0.5, A.rz * 2, 10, 2, 10), floorMat);
+      topAltar.position.set(A.x, A.h * 0.75, A.z); topAltar.castShadow = true; topAltar.receiveShadow = true; this.group.add(topAltar);
+      // subtle dark dried blood stain along front altar step edges
+      const stainMat = new THREE.MeshStandardMaterial({ color: 0x260809, roughness: 0.42, metalness: 0.04, transparent: true, opacity: 0.72, depthWrite: false });
+      const stain = new THREE.Mesh(new THREE.PlaneGeometry(A.rx * 1.4, A.rz * 1.4), stainMat);
+      stain.rotation.x = -Math.PI / 2; stain.position.set(A.x, A.h + 0.008, A.z - 0.4); stain.receiveShadow = true; this.group.add(stain);
+    }
+
+    // ---------- REALISTIC REFLECTIVE BLOOD STREAM (planar Reflector + organic soft banks + zero firefly sparkles!) ----------
     const wGeo = new THREE.PlaneGeometry(H * 2, 7.2, 96, 10); wGeo.rotateX(-Math.PI / 2);
     const streamCenterZ = (x: number) => Math.sin(x * 0.17) * 2.6 + Math.sin(x * 0.07 + 1.3) * 3;
-    { const p = wGeo.attributes.position as THREE.BufferAttribute; for (let i = 0; i < p.count; i++) { const x = p.getX(i), z = p.getZ(i); const cz = streamCenterZ(x); const wd = 0.66 + 0.36 * Math.sin(x * 0.23 + 0.7); p.setXYZ(i, x, 0.018, cz + z * wd - 0.5); } wGeo.computeVertexNormals(); }
+    { const p = wGeo.attributes.position as THREE.BufferAttribute; for (let i = 0; i < p.count; i++) { const x = p.getX(i), z = p.getZ(i); const cz = streamCenterZ(x); const wd = 0.66 + 0.36 * Math.sin(x * 0.23 + 0.7); p.setXYZ(i, x, 0, cz + z * wd - 0.5); } wGeo.computeVertexNormals(); }
     const wn = waterNormal(); wn.repeat.set(9, 1.4);
-    this.waterMat = new THREE.MeshStandardMaterial({ color: 0x160a09, roughness: 0.07, metalness: 0.38, normalMap: loadTex('slime_mud_nor.jpg', false, 8, 1.6), normalScale: new THREE.Vector2(0.7, 0.7), bumpMap: wn, bumpScale: 0.85, envMapIntensity: 1.45, transparent: true, opacity: 0.93 });
-    const water = new THREE.Mesh(wGeo, this.waterMat); water.receiveShadow = true; water.renderOrder = 1; this.group.add(water);
+    this.waterReflector = new Reflector(wGeo, {
+      color: 0x3b1214,
+      textureWidth: 512,
+      textureHeight: 512,
+      clipBias: 0.003,
+      shader: BLOOD_WATER_SHADER as any,
+    });
+    const wrMat = this.waterReflector.material as THREE.ShaderMaterial;
+    wrMat.transparent = true;
+    wrMat.depthWrite = false;
+    this.waterReflector.position.y = 0.025;
+    this.waterReflector.renderOrder = 2;
+    this.group.add(this.waterReflector);
 
     // cave walls (real photographic dark fissured rock)
     const wallMat = mkPBR('cave_rock', 8, 5, 0.92, 1.65, 0x625f64, 0.45); wallMat.side = THREE.DoubleSide;
@@ -180,9 +295,19 @@ export class Studio {
       const w = new THREE.Mesh(g, wallMat); w.position.set(x, (HH + 4) / 2 - 2, z); w.rotation.y = ry; w.receiveShadow = true; this.group.add(w);
     };
     wall(0, -H, 0); wall(0, H, Math.PI); wall(-H, 0, Math.PI / 2); wall(H, 0, -Math.PI / 2);
-    // ceiling with real cave rock + mossy damp stalactites
-    const ceilG = new THREE.PlaneGeometry(H * 2 + 8, H * 2 + 8, 40, 40); ceilG.rotateX(Math.PI / 2);
-    { const p = ceilG.attributes.position as THREE.BufferAttribute; for (let i = 0; i < p.count; i++) { const x = p.getX(i), z = p.getZ(i); p.setY(i, (Math.sin(x * 0.3) * Math.sin(z * 0.27 + 1) * 0.5 + 0.5) * 2.4); } ceilG.computeVertexNormals(); }
+    // ceiling with genuine jagged cavern hole carved around sky opening
+    const ceilG = new THREE.PlaneGeometry(H * 2 + 8, H * 2 + 8, 48, 48); ceilG.rotateX(Math.PI / 2);
+    {
+      const p = ceilG.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < p.count; i++) {
+        const x = p.getX(i), z = p.getZ(i);
+        const dHole = Math.hypot(x - this.sky.x, z - this.sky.z);
+        const holeWob = Math.sin(Math.atan2(z - this.sky.z, x - this.sky.x) * 5.0 + 0.8) * 0.65;
+        const rimBoost = dHole < 4.5 + holeWob ? Math.pow(Math.max(0, 1 - dHole / (4.5 + holeWob)), 1.4) * 11.5 : 0;
+        p.setY(i, (Math.sin(x * 0.3) * Math.sin(z * 0.27 + 1) * 0.5 + 0.5) * 2.4 + rimBoost);
+      }
+      ceilG.computeVertexNormals();
+    }
     const ceilMat = mkPBR('cave_rock', 7, 7, 0.94, 1.5, 0x4b494e, 0.38); const ceil = new THREE.Mesh(ceilG, ceilMat); ceil.position.y = HH; this.group.add(ceil);
     const stalG = new THREE.ConeGeometry(1, 1, 7, 1, true); stalG.translate(0, -0.5, 0); stalG.rotateX(0);
     const stalPositions: [number, number, number][] = [];
@@ -223,74 +348,119 @@ export class Studio {
     { const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(); for (let i = 0; i < 46; i++) { const side = Math.floor(hash2(i, 1, 8) * 4); const t = (hash2(i, 2, 8) - 0.5) * 52, d = 22 + hash2(i, 3, 8) * 7; const x = side < 2 ? (side ? d : -d) : t, z = side < 2 ? t : (side === 2 ? d : -d); const s = 0.5 + hash2(i, 4, 8) * 1.9; e.set(hash2(i, 5, 8) * 3, hash2(i, 6, 8) * 6, hash2(i, 7, 8) * 3); q.setFromEuler(e); m.compose(new THREE.Vector3(x, s * 0.25, z), q, new THREE.Vector3(s * 1.3, s, s * 1.1)); rocks.setMatrixAt(i, m); } rocks.instanceMatrix.needsUpdate = true; }
     this.group.add(rocks);
 
-    // ---------- ORGANIC FLESH MOUNDS, SLIME POOLS, HANGING TENDONS & LIVING BUBBLES ----------
-    const fleshMat = new THREE.MeshPhysicalMaterial({
-      map: loadTex('organic_crust_diff.jpg', true, 2, 2),
-      normalMap: loadTex('organic_crust_nor.jpg', false, 2, 2),
-      normalScale: new THREE.Vector2(1.9, 1.9),
-      roughnessMap: loadTex('organic_crust_rough.jpg', false, 2, 2),
-      color: new THREE.Color(0x521c1b),
-      roughness: 0.24,
-      metalness: 0.04,
-      clearcoat: 0.92,
-      clearcoatRoughness: 0.08,
-      envMapIntensity: 1.05,
-    });
-    const goreMossMat = new THREE.MeshPhysicalMaterial({
-      map: loadTex('pitted_flesh_rock_diff.jpg', true, 2.2, 2.2),
-      normalMap: loadTex('pitted_flesh_rock_nor.jpg', false, 2.2, 2.2),
-      normalScale: new THREE.Vector2(1.65, 1.65),
-      roughnessMap: loadTex('pitted_flesh_rock_rough.jpg', false, 2.2, 2.2),
-      color: new THREE.Color(0x462620),
-      roughness: 0.34,
-      metalness: 0.02,
-      clearcoat: 0.72,
-      clearcoatRoughness: 0.14,
-      envMapIntensity: 0.85,
+    // ---------- RUINED BRICK PILLARS SCATTERED AROUND ARENA (real CC0 ruin_brick PBR!) ----------
+    const brickMat = mkPBR('ruin_brick', 1.4, 3.0, 0.88, 1.5, 0x7a716c, 0.50);
+    BRICK_PILLARS.forEach((bp, idx) => {
+      const grp = new THREE.Group();
+      grp.position.set(bp.x, 0, bp.z);
+      if (bp.tilt) { grp.rotation.z = bp.tilt; grp.rotation.x = bp.tilt * 0.6; }
+      const base = new THREE.Mesh(new THREE.BoxGeometry(bp.hw * 2 + 0.34, 0.42, bp.hw * 2 + 0.34), blockMat);
+      base.position.y = 0.21; base.castShadow = true; base.receiveShadow = true; grp.add(base);
+      const shaftH = Math.max(0.8, bp.h - 0.42);
+      const shaft = new THREE.Mesh(new THREE.BoxGeometry(bp.hw * 2, shaftH, bp.hw * 2, 2, Math.max(2, Math.round(shaftH)), 2), brickMat);
+      shaft.position.y = 0.42 + shaftH * 0.5; shaft.castShadow = true; shaft.receiveShadow = true; grp.add(shaft);
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(bp.hw * 2 + (bp.broken ? 0.14 : 0.38), bp.broken ? 0.26 : 0.40, bp.hw * 2 + (bp.broken ? 0.12 : 0.38)), bp.broken ? brickMat : blockMat);
+      cap.position.y = bp.h - 0.12;
+      if (bp.broken) { cap.rotation.set(0.14, 0.3 + idx, -0.18); cap.position.y += 0.04; }
+      cap.castShadow = true; cap.receiveShadow = true; grp.add(cap);
+      // scattered fallen brick rubble chunks at pillar foot
+      for (let r = 0; r < 3; r++) {
+        const ang = hash2(idx, r + 1, 91) * Math.PI * 2;
+        const dist = bp.hw + 0.45 + hash2(idx, r + 4, 91) * 0.65;
+        const rb = new THREE.Mesh(new THREE.BoxGeometry(0.34 + r * 0.08, 0.18, 0.24), brickMat);
+        rb.position.set(Math.cos(ang) * dist, 0.09, Math.sin(ang) * dist);
+        rb.rotation.set((hash2(idx, r, 93) - 0.5) * 0.4, ang, (hash2(idx, r, 95) - 0.5) * 0.35);
+        rb.castShadow = true; rb.receiveShadow = true; grp.add(rb);
+      }
+      this.group.add(grp);
     });
 
-    const mkOrganicGeo = (seed: number, flatten = 0.48) => {
-      const g = new THREE.IcosahedronGeometry(1, 3);
+    // ---------- SMOOTH HIGH-RES ORGANIC FLESH MOUNDS, SILKY SLIME POOLS, TENDONS & BUBBLES ----------
+    // (Indexed smooth SphereGeometry(32x24) + live shader subdermal creep — ZERO triangular low-poly facets or sparkle fireflies!)
+    const fleshMat = new THREE.MeshPhysicalMaterial({
+      map: loadTex('organic_crust_diff.jpg', true, 2.2, 2.2),
+      normalMap: loadTex('organic_crust_nor.jpg', false, 2.2, 2.2),
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughnessMap: loadTex('organic_crust_rough.jpg', false, 2.2, 2.2),
+      color: new THREE.Color(0x4b1a19),
+      roughness: 0.36,
+      metalness: 0.03,
+      clearcoat: 0.58,
+      clearcoatRoughness: 0.28,
+      envMapIntensity: 0.72,
+    });
+    fleshMat.onBeforeCompile = (sh) => {
+      sh.uniforms.uTime = this.fleshLiveUniforms.uTime;
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', `#include <common>\nuniform float uTime;`)
+        .replace('#include <begin_vertex>', `#include <begin_vertex>
+          float creep = sin(position.x * 4.5 + uTime * 1.8) * cos(position.z * 4.2 - uTime * 1.4) * 0.028
+            + sin(position.y * 6.0 + uTime * 2.5) * 0.014;
+          transformed += normal * creep * smoothstep(0.0, 0.35, position.y);`);
+    };
+    fleshMat.customProgramCacheKey = () => 'organic-mound-creep';
+
+    const goreMossMat = new THREE.MeshPhysicalMaterial({
+      map: loadTex('pitted_flesh_rock_diff.jpg', true, 2.4, 2.4),
+      normalMap: loadTex('pitted_flesh_rock_nor.jpg', false, 2.4, 2.4),
+      normalScale: new THREE.Vector2(0.8, 0.8),
+      roughnessMap: loadTex('pitted_flesh_rock_rough.jpg', false, 2.4, 2.4),
+      color: new THREE.Color(0x3f241f),
+      roughness: 0.44,
+      metalness: 0.02,
+      clearcoat: 0.42,
+      clearcoatRoughness: 0.32,
+      envMapIntensity: 0.65,
+    });
+
+    const mkSmoothOrganicGeo = (seed: number, flatten = 0.48, stretchX = 1.0, stretchZ = 1.0) => {
+      // SphereGeometry IS indexed with shared vertices -> computeVertexNormals produces silky-smooth rounded organic silhouettes!
+      const g = new THREE.SphereGeometry(1, 32, 24);
       const p = g.attributes.position as THREE.BufferAttribute;
       for (let i = 0; i < p.count; i++) {
         const vx = p.getX(i), vy = p.getY(i), vz = p.getZ(i);
-        const fold = Math.sin(vx * 5.2 + seed) * Math.cos(vz * 4.8 - seed * 0.7) * 0.16
-          + Math.sin((vx + vz) * 8.5 + vy * 6.0) * 0.08
-          + (hash2(Math.round(vx * 14), Math.round(vz * 14) + Math.round(vy * 14), seed) - 0.5) * 0.14;
-        const sc = 0.85 + fold;
-        p.setXYZ(i, vx * sc, Math.max(-0.12, vy * sc * flatten), vz * sc);
+        const fold = Math.sin(vx * 3.1 + seed) * Math.cos(vz * 2.9 - seed * 0.7) * 0.16
+          + Math.sin((vx + vz) * 4.6 + vy * 3.2) * 0.08
+          + Math.cos(vx * 2.1 - vz * 2.5 + seed * 1.3) * 0.09;
+        const sc = 0.86 + fold;
+        p.setXYZ(i, vx * sc * stretchX, Math.max(-0.08, vy * sc * flatten), vz * sc * stretchZ);
       }
       g.computeVertexNormals();
       return g;
     };
-    const fleshGeoA = mkOrganicGeo(17, 0.45);
-    const fleshGeoB = mkOrganicGeo(43, 0.56);
+    const organicGeos = [
+      mkSmoothOrganicGeo(17, 0.42, 1.15, 0.92),
+      mkSmoothOrganicGeo(43, 0.54, 0.90, 1.18),
+      mkSmoothOrganicGeo(79, 0.36, 1.30, 0.82),
+    ];
 
-    // Organic biomass & flesh clusters around the cavern, creature lair, and obstacle bases (outside core walkway center)
+    // Organic biomass & flesh clusters around the cavern, creature altar perimeter, and pillar bases
     const moundSpots: [number, number, number][] = [
-      [-6.5, 12.2, 1.85], [6.8, 12.6, 1.95], [-9.4, 9.0, 1.55], [9.8, 8.8, 1.7],
-      [-5.2, 15.8, 2.1], [5.5, 16.0, 2.05], [0.2, 18.8, 2.3], [-12.5, 14.5, 1.75], [12.4, 14.2, 1.8],
-      [-15.2, 3.8, 1.6], [14.8, -2.5, 1.65], [-13.6, -11.5, 1.5], [13.2, -13.0, 1.45],
-      [-7.8, -3.5, 1.25], [8.4, -4.8, 1.3], [-17.5, -6.0, 1.9], [18.0, 4.5, 2.0],
-      [-4.2, 4.2, 1.05], [4.6, 3.6, 1.15], [-10.5, 0.6, 1.4], [10.6, 1.2, 1.35],
+      [-6.8, 12.2, 1.75], [6.9, 12.6, 1.85], [-9.4, 9.0, 1.50], [9.8, 8.8, 1.65],
+      [-5.6, 15.8, 1.95], [5.8, 16.0, 1.95], [0.2, 18.8, 2.15], [-12.5, 14.5, 1.7], [12.4, 14.2, 1.75],
+      [-15.2, 3.8, 1.55], [14.8, -2.5, 1.60], [-13.6, -11.5, 1.45], [13.2, -13.0, 1.40],
+      [-7.8, -3.5, 1.20], [8.4, -4.8, 1.25], [-17.5, -6.0, 1.80], [18.0, 4.5, 1.90],
+      [-4.6, 3.8, 1.00], [4.9, 3.3, 1.08], [-10.5, 0.6, 1.35], [10.6, 1.2, 1.30],
     ];
     const poolZones: [number, number, number][] = [];
     moundSpots.forEach(([mx, mz, ms], idx) => {
-      const m = new THREE.Mesh(idx % 2 === 0 ? fleshGeoA : fleshGeoB, idx % 3 === 0 ? goreMossMat : fleshMat);
+      const m = new THREE.Mesh(organicGeos[idx % organicGeos.length], idx % 3 === 0 ? goreMossMat : fleshMat);
       m.position.set(mx, -0.02, mz);
       m.rotation.y = hash2(idx, 2, 19) * Math.PI * 2;
-      m.scale.set(ms * 1.15, ms * (0.7 + hash2(idx, 3, 19) * 0.45), ms);
+      const baseMScale = new THREE.Vector3(ms * 1.12, ms * (0.65 + hash2(idx, 3, 19) * 0.4), ms);
+      m.scale.copy(baseMScale);
       m.castShadow = true; m.receiveShadow = true;
       this.group.add(m);
-      // 1-2 smaller pulsing organic cysts / slime sacs attached to each mound
+      this.organicMounds.push({ m, baseS: baseMScale, ph: hash2(idx, 4, 29) * 6.28, sp: 0.9 + hash2(idx, 5, 29) * 0.8 });
+      // 1-2 smooth rounded pulsing cysts/lobes fused into each organic mass
       for (let k = 0; k < (idx % 2 === 0 ? 2 : 1); k++) {
         const ang = hash2(idx, k + 5, 23) * Math.PI * 2;
-        const rad = ms * (0.35 + k * 0.25);
-        const cs = ms * (0.22 + hash2(idx, k + 9, 23) * 0.16);
-        const cyst = new THREE.Mesh(fleshGeoB, fleshMat);
-        cyst.position.set(mx + Math.cos(ang) * rad, cs * 0.38, mz + Math.sin(ang) * rad);
-        cyst.rotation.set(0.2 * Math.sin(ang), ang, 0.2 * Math.cos(ang));
-        const baseS = new THREE.Vector3(cs, cs * 0.85, cs);
+        const rad = ms * (0.36 + k * 0.24);
+        const cs = ms * (0.24 + hash2(idx, k + 9, 23) * 0.16);
+        const cyst = new THREE.Mesh(organicGeos[(idx + k + 1) % organicGeos.length], fleshMat);
+        cyst.position.set(mx + Math.cos(ang) * rad, cs * 0.28, mz + Math.sin(ang) * rad);
+        cyst.rotation.set(0.18 * Math.sin(ang), ang, 0.18 * Math.cos(ang));
+        const baseS = new THREE.Vector3(cs * 1.1, cs * 0.85, cs);
         cyst.scale.copy(baseS);
         cyst.receiveShadow = true;
         this.group.add(cyst);
@@ -299,8 +469,8 @@ export class Studio {
       if (idx % 2 === 0) poolZones.push([mx, mz, ms]);
     });
 
-    // Glossy thick slime puddles around organic clusters & stream banks
-    const poolGeo = new THREE.CircleGeometry(1, 20); poolGeo.rotateX(-Math.PI / 2);
+    // Smooth silky slime puddles (NO harsh specular sparkles/fireflies!)
+    const poolGeo = new THREE.CircleGeometry(1, 24); poolGeo.rotateX(-Math.PI / 2);
     {
       const p = poolGeo.attributes.position as THREE.BufferAttribute;
       for (let i = 0; i < p.count; i++) {
@@ -315,19 +485,17 @@ export class Studio {
       poolGeo.computeVertexNormals();
     }
     const slimePoolMatA = new THREE.MeshPhysicalMaterial({
-      map: loadTex('slime_mud_diff.jpg', true, 1.5, 1.5),
-      normalMap: loadTex('slime_mud_nor.jpg', false, 1.8, 1.8),
-      normalScale: new THREE.Vector2(0.85, 0.85),
-      bumpMap: wn,
-      bumpScale: 0.45,
+      map: loadTex('slime_mud_diff.jpg', true, 1.4, 1.4),
+      normalMap: loadTex('slime_mud_nor.jpg', false, 1.2, 1.2),
+      normalScale: new THREE.Vector2(0.42, 0.42),
       color: new THREE.Color(0x280d0b),
-      roughness: 0.04,
-      metalness: 0.18,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.03,
+      roughness: 0.26,
+      metalness: 0.12,
+      clearcoat: 0.78,
+      clearcoatRoughness: 0.26,
       transparent: true,
       opacity: 0.88,
-      envMapIntensity: 1.55,
+      envMapIntensity: 0.95,
     });
     const slimePoolMatB = slimePoolMatA.clone();
     slimePoolMatB.color = new THREE.Color(0x20180e);
@@ -345,8 +513,8 @@ export class Studio {
       this.group.add(pool);
     });
 
-    // Hanging fleshy tendons / slime strands descending from cavern ceiling, stalactites & ruins
-    const tendonGeo = new THREE.CylinderGeometry(0.015, 0.075, 1, 6, 4);
+    // Hanging fleshy tendons / slime strands descending from cavern ceiling & stalactites
+    const tendonGeo = new THREE.CylinderGeometry(0.015, 0.075, 1, 8, 5);
     tendonGeo.translate(0, -0.5, 0);
     for (let i = 0; i < 24; i++) {
       const sp = stalPositions[i % Math.max(1, stalPositions.length)] || [(hash2(i, 1, 61) - 0.5) * 32, HH - 2.5, (hash2(i, 2, 61) - 0.5) * 32];
@@ -359,17 +527,17 @@ export class Studio {
     }
 
     // Rising/popping translucent slime bubbles emerging across slime pools & the underground stream
-    const bubbleGeo = new THREE.SphereGeometry(1, 10, 8);
+    const bubbleGeo = new THREE.SphereGeometry(1, 12, 10);
     const bubbleMat = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color(0x521d18),
-      emissive: new THREE.Color(0x180504),
-      roughness: 0.05,
-      metalness: 0.1,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.02,
+      color: new THREE.Color(0x461915),
+      emissive: new THREE.Color(0x140504),
+      roughness: 0.24,
+      metalness: 0.06,
+      clearcoat: 0.65,
+      clearcoatRoughness: 0.25,
       transparent: true,
-      opacity: 0.68,
-      envMapIntensity: 1.8,
+      opacity: 0.65,
+      envMapIntensity: 0.95,
     });
     for (let i = 0; i < 54; i++) {
       const bm2 = new THREE.Mesh(bubbleGeo, bubbleMat);
@@ -412,14 +580,19 @@ export class Studio {
     const eg = new THREE.BufferGeometry(); eg.setAttribute('position', new THREE.BufferAttribute(ep, 3));
     this.embers = new THREE.Points(eg, new THREE.PointsMaterial({ size: 0.06, color: 0xffa048, transparent: true, opacity: 0.78, depthWrite: false, blending: THREE.AdditiveBlending })); this.embers.frustumCulled = false; this.fxGroup.add(this.embers);
 
-    // ---------- lights: cold god-ray key + restrained warm ember shadow + cool steel rim ----------
-    this.hemi = new THREE.HemisphereLight(0x4c5468, 0x161418, 0.34); scene.add(this.hemi);
-    this.key = new THREE.SpotLight(0xd6dae6, 520, 80, 0.50, 0.88, 1.4);
+    // ---------- lights: natural lunar key through jagged ceiling chasm + subtle desaturated red rim glow ----------
+    this.hemi = new THREE.HemisphereLight(0x4a505e, 0x161418, 0.34); scene.add(this.hemi);
+    this.key = new THREE.SpotLight(0xd2d4de, 430, 80, 0.52, 0.90, 1.4);
     this.key.castShadow = true; this.key.shadow.mapSize.set(shadowSize, shadowSize);
     this.key.shadow.bias = -0.0003; this.key.shadow.normalBias = 0.04; this.key.shadow.camera.near = 8; this.key.shadow.camera.far = 42; this.key.shadow.radius = 5;
     this.key.position.copy(this.sky); scene.add(this.key, this.key.target);
-    // subdued warm torch-ember spot (subtle warm depth without washing the whole floor in bright red!)
-    this.redKey = new THREE.SpotLight(0xd46032, 68, 46, 0.82, 0.94, 1.5);
+    // Natural muted red glow filtering down along the jagged ceiling chasm edges (restrained saturation!)
+    this.holeRedLight = new THREE.SpotLight(0xa3433b, 145, 38, 0.72, 0.95, 1.4);
+    this.holeRedLight.position.set(this.sky.x + 1.2, HH + 2.5, this.sky.z + 1.0);
+    this.holeRedLight.target.position.set(this.sky.x * 0.4, 2.0, this.sky.z * 0.4);
+    scene.add(this.holeRedLight, this.holeRedLight.target);
+    // subdued warm torch-ember spot
+    this.redKey = new THREE.SpotLight(0xc9683c, 64, 46, 0.82, 0.94, 1.5);
     this.redKey.castShadow = redShadows; const rs = Math.max(512, Math.round(shadowSize / 2)); this.redKey.shadow.mapSize.set(rs, rs);
     this.redKey.shadow.bias = -0.0004; this.redKey.shadow.normalBias = 0.05; this.redKey.shadow.camera.near = 2; this.redKey.shadow.camera.far = 40; this.redKey.shadow.radius = 5;
     scene.add(this.redKey, this.redKey.target);
@@ -440,17 +613,46 @@ export class Studio {
     scene.environment = this.envRT.texture; scene.environmentIntensity = 0.42; pm.dispose();
     envScene.traverse((o: any) => { o.geometry?.dispose?.(); o.material?.dispose?.(); });
 
-    // ---------- volumetrics: god-ray shaft, ground mist layers, ash/dust ----------
+    // ---------- volumetrics: soft natural lunar god-ray + desaturated red chasm haze + real Moon passing overhead! ----------
     const shaftMat = new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false,
       uniforms: { uT: { value: 0 } },
       vertexShader: 'varying vec2 vUv; varying vec3 vN; varying vec3 vV; varying vec3 vP; void main(){ vUv = uv; vP = position; vN = normalize(normalMatrix * normal); vec4 mv = modelViewMatrix * vec4(position, 1.0); vV = normalize(-mv.xyz); gl_Position = projectionMatrix * mv; }',
-      fragmentShader: 'varying vec2 vUv; varying vec3 vN; varying vec3 vV; varying vec3 vP; uniform float uT; void main(){ float f = pow(abs(dot(normalize(vN), normalize(vV))), 1.3); float beams = 0.65 + 0.35 * sin(atan(vP.z, vP.x) * 9.0 + uT * 0.25) * sin(atan(vP.z, vP.x) * 4.0 - uT * 0.13); float a = f * pow(1.0 - vUv.y, 1.25) * 0.075 * beams * (0.85 + 0.15 * sin(uT * 0.6 + vUv.y * 5.0)); gl_FragColor = vec4(vec3(0.82, 0.86, 1.0) * a, a); }',
+      fragmentShader: 'varying vec2 vUv; varying vec3 vN; varying vec3 vV; varying vec3 vP; uniform float uT; void main(){ float f = pow(abs(dot(normalize(vN), normalize(vV))), 1.4); float beams = 0.65 + 0.35 * sin(atan(vP.z, vP.x) * 8.0 + uT * 0.22) * sin(atan(vP.z, vP.x) * 4.0 - uT * 0.11); float a = f * pow(1.0 - vUv.y, 1.4) * 0.048 * beams * (0.85 + 0.15 * sin(uT * 0.6 + vUv.y * 5.0)); vec3 col = mix(vec3(0.76, 0.78, 0.84), vec3(0.66, 0.30, 0.28), smoothstep(0.15, 0.85, vUv.y)); gl_FragColor = vec4(col * a, a); }',
     });
-    const cone = new THREE.Mesh(new THREE.ConeGeometry(7.5, 17, 40, 1, true), shaftMat); cone.frustumCulled = false; this.shafts.push(cone); this.fxGroup.add(cone);
-    // visible skylight opening
-    const skyDisc = new THREE.Mesh(new THREE.CircleGeometry(3.4, 24), new THREE.MeshBasicMaterial({ color: new THREE.Color(0xdde6ff).multiplyScalar(2.2), fog: false })); skyDisc.rotation.x = Math.PI / 2; skyDisc.position.set(this.sky.x, HH + 0.3, this.sky.z); this.fxGroup.add(skyDisc);
-    for (const [y, amt] of [[0.28, 0.34], [0.8, 0.26], [1.5, 0.16]] as const) {
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(7.2, 17, 40, 1, true), shaftMat); cone.frustumCulled = false; this.shafts.push(cone); this.fxGroup.add(cone);
+
+    // Real dark night sky & detailed Moon passing gracefully across the carved cavern ceiling hole (ZERO blown-out white blob!)
+    const nightBack = new THREE.Mesh(new THREE.PlaneGeometry(34, 34), new THREE.MeshBasicMaterial({ color: 0x050508, fog: false }));
+    nightBack.rotation.x = Math.PI / 2; nightBack.position.set(this.sky.x, HH + 15.5, this.sky.z); this.fxGroup.add(nightBack);
+    const moonMat = new THREE.MeshStandardMaterial({
+      map: moonTexture(), color: 0xd0d4dc, emissive: new THREE.Color(0x9ea5b2), emissiveMap: moonTexture(), emissiveIntensity: 0.72,
+      roughness: 0.95, metalness: 0.0, fog: false,
+    });
+    this.moonMesh = new THREE.Mesh(new THREE.SphereGeometry(2.35, 32, 24), moonMat);
+    this.moonMesh.position.set(this.sky.x - 0.6, HH + 12.2, this.sky.z + 0.3);
+    this.fxGroup.add(this.moonMesh);
+    // Thin drifting night clouds & restrained muted red skylight halo ringing the chasm rim
+    const cloudC = document.createElement('canvas'); cloudC.width = cloudC.height = 128;
+    const cg = cloudC.getContext('2d')!; const cgr = cg.createRadialGradient(64, 64, 4, 64, 64, 62);
+    cgr.addColorStop(0, 'rgba(135,58,54,0.28)'); cgr.addColorStop(0.55, 'rgba(90,34,34,0.12)'); cgr.addColorStop(1, 'rgba(10,10,14,0)');
+    cg.fillStyle = cgr; cg.fillRect(0, 0, 128, 128);
+    this.moonCloudMat = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(cloudC), transparent: true, depthWrite: false, fog: false });
+    const chasmHalo = new THREE.Mesh(new THREE.PlaneGeometry(13, 13), this.moonCloudMat);
+    chasmHalo.rotation.x = Math.PI / 2; chasmHalo.position.set(this.sky.x, HH + 5.2, this.sky.z);
+    this.fxGroup.add(chasmHalo);
+    // Jagged rim rock silhouettes framing the ceiling opening cleanly
+    const rimRockMat = mkPBR('cave_rock', 1, 1, 0.94, 1.4, 0x302e32, 0.25);
+    for (let i = 0; i < 14; i++) {
+      const ang = (i / 14) * Math.PI * 2 + (hash2(i, 1, 88) - 0.5) * 0.2;
+      const rad = 3.9 + hash2(i, 2, 88) * 1.1;
+      const rk = new THREE.Mesh(new THREE.SphereGeometry(0.9 + hash2(i, 3, 88) * 0.8, 10, 8), rimRockMat);
+      rk.position.set(this.sky.x + Math.cos(ang) * rad, HH + 1.1 + hash2(i, 4, 88) * 0.9, this.sky.z + Math.sin(ang) * rad);
+      rk.scale.set(1.2, 0.75, 1.2);
+      this.group.add(rk);
+    }
+
+    for (const [y, amt] of [[0.28, 0.26], [0.85, 0.20]] as const) {
       const mm = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.NormalBlending, fog: false, uniforms: { uTime: { value: 0 }, uAmt: { value: amt } }, vertexShader: MIST_VS, fragmentShader: MIST_FS });
       const mp = new THREE.Mesh(new THREE.PlaneGeometry(H * 2, H * 2), mm); mp.rotation.x = -Math.PI / 2; mp.position.y = y; mp.renderOrder = 5; mp.frustumCulled = false; this.fxGroup.add(mp); this.mistMats.push(mm);
     }
@@ -470,7 +672,7 @@ export class Studio {
     scene.add(this.group, this.fxGroup);
   }
 
-  setBlob(i: number, p: THREE.Vector3, r: number, opacity = 0.75) { const b = this.blobs[i]; if (!b) return; b.position.set(p.x, 0.035, p.z); b.scale.set(r * 2, r * 2, 1); (b.material as THREE.MeshBasicMaterial).opacity = opacity; }
+  setBlob(i: number, p: THREE.Vector3, r: number, opacity = 0.75) { const b = this.blobs[i]; if (!b) return; b.position.set(p.x, p.y + 0.035, p.z); b.scale.set(r * 2, r * 2, 1); (b.material as THREE.MeshBasicMaterial).opacity = opacity; }
 
   private tmpA = new THREE.Vector3();
   update(dt: number, t: number, p: THREE.Vector3) {
@@ -491,12 +693,17 @@ export class Studio {
     cone.scale.set(1, len / 17, 1); cone.position.copy(from).addScaledVector(dir, len / 2); cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), dir);
     (cone.material as THREE.ShaderMaterial).uniforms.uT.value = t;
     for (const m of this.mistMats) m.uniforms.uTime.value = t;
-    // water ripples & slime pool surface ooze
-    const wb = this.waterMat.bumpMap as THREE.Texture; wb.offset.set(t * 0.012, t * 0.02);
-    if (this.waterMat.normalMap) this.waterMat.normalMap.offset.set(-t * 0.008, t * 0.015);
-    for (let i = 0; i < this.slimePoolMats.length; i++) {
-      const m = this.slimePoolMats[i];
-      if (m.bumpMap) m.bumpMap.offset.set(t * 0.006 * (i ? -1 : 1), t * 0.009);
+    // realistic reflective blood stream waves & organic mound breathing
+    (this.waterReflector.material as THREE.ShaderMaterial).uniforms.uTime.value = t;
+    this.fleshLiveUniforms.uTime.value = t;
+    if (this.moonMesh) {
+      this.moonMesh.position.x = this.sky.x + Math.sin(t * 0.035) * 1.45;
+      this.moonMesh.position.z = this.sky.z + Math.cos(t * 0.025) * 0.95;
+      this.moonMesh.rotation.y = t * 0.015;
+    }
+    for (const om of this.organicMounds) {
+      const sw = 1.0 + Math.sin(t * om.sp + om.ph) * 0.035;
+      om.m.scale.set(om.baseS.x * (1 + (sw - 1) * 0.5), om.baseS.y * sw, om.baseS.z * (1 + (sw - 1) * 0.5));
     }
     // pulsing living flesh cysts
     for (const c of this.cysts) {

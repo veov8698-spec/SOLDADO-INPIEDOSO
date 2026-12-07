@@ -20,6 +20,7 @@ export class Creature {
   pos: THREE.Vector3;
   yaw: number;
   readonly scale = 1.22; // ~4.75m tall x ~8.0m long — towering monolith aberration!
+  readonly baseY: number;
   flinch = 0;
   private hitShake = 0;
   private hitSide = 1;
@@ -39,7 +40,7 @@ export class Creature {
 
   constructor(a: Assets, pos: THREE.Vector3, yaw = Math.PI) {
     this.pos = pos.clone();
-    this.pos.y = 0; // strictly grounded on arena floor y = 0!
+    this.baseY = this.pos.y; // planted cleanly on arena floor or stone altar!
     this.yaw = yaw;
     this.holder.position.copy(this.pos);
     this.holder.rotation.y = this.yaw;
@@ -207,7 +208,7 @@ export class Creature {
     this.rot('TentMid', Math.sin(time * 1.35 + 1.0) * 0.18 + breath * 0.06 - tWh * 1.1, Math.sin(time * 0.92) * 0.12 + tWh * 0.6 * this.hitSide, Math.sin(time * 1.12 + 0.7) * 0.14);
     this.rot('TentMidTip', Math.sin(time * 1.85 - 0.3) * 0.27 - tWh * 1.5, Math.sin(time * 1.38 - 0.5) * 0.20, Math.cos(time * 1.58 + 0.4) * 0.24 + tremor * 1.8);
 
-    this.pos.y = 0; // enforce floor contact
+    this.pos.y = this.baseY; // enforce altar/floor contact
     this.holder.position.copy(this.pos);
     this.holder.rotation.y = this.yaw;
     if (this.dbg) for (const k in this.dbg) this.rot(k, ...this.dbg[k]);

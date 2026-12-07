@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { Assets, buildWeapon, loadAssets } from './assets';
 import { Enemy, Player, Ctx } from './actors';
 import { Creature } from './creature';
-import { applyQualityDefaults, clamp, damp, lerp, QUALITY_PRESETS, QualityPreset, SETTINGS } from './config';
+import { applyQualityDefaults, clamp, CREATURE_ALTAR, damp, groundHeightAt, lerp, QUALITY_PRESETS, QualityPreset, SETTINGS } from './config';
 import { Studio } from './env';
 import { FX } from './fx';
 import { Input } from './input';
@@ -45,6 +45,7 @@ export class Game {
   camYaw = 0; camPitch = 0.13; camDist = 2.0; pivot = new V3(0, 1.84, -9); camPos = new V3(); aimK = 0; diagK = 0; sprintK = 0; dodgeK = 0; fovCur = 54; shotFov = 0;
   hitStopT = 0; shakeAmt = 0; walkShake = 0; kickV = 0; kick = 0; bump = 0; bumpV = 0; lastSteps = 0; lastYaw = 0; lastPitch = 0; hasLastCam = false; landK = 0;
   blast = 0; blastT = 0; blastWorld = new V3();
+  dodgeWave = 0; dodgeWaveT = 0; dodgeWorld = new V3(); runK = 0;
   active = false; last = 0; time = 0; running = false; fpsAcc = 0; fpsN = 0;
   dbgCam: null | { yaw: number; pitch: number; dist: number; offX: number; h: number; target?: THREE.Vector3 } = null; lodForce = -1;
   aimPoint = new V3(0, 1.5, 30);
@@ -116,6 +117,7 @@ export class Game {
       shake: (a) => { this.shakeAmt = Math.min(2.8, this.shakeAmt + a * 0.65); },
       camKick: (p) => { this.kickV += p * 11; this.shotFov = Math.min(4.8, this.shotFov + Math.max(0, p) * 44); },
       blastFx: (m) => { this.blast = 1.0; this.blastT = 0; this.blastWorld.copy(m); },
+      dodgeFx: (p) => { this.dodgeWave = 1.0; this.dodgeWaveT = 0; this.dodgeWorld.copy(p).add(new V3(0, 1.15, 0)); },
       msg: (s) => { hud.msg = s; hud.msgT = 2.4; },
     };
 
@@ -127,7 +129,7 @@ export class Game {
     this.scene.add(this.player.ch.holder);
     this.enemies.length = 0;
     if (this.assets.creature) {
-      this.creature = new Creature(this.assets, new V3(0, 0, 8.2), Math.PI);
+      this.creature = new Creature(this.assets, new V3(CREATURE_ALTAR.x, CREATURE_ALTAR.h, CREATURE_ALTAR.z), Math.PI);
       this.ctx.creature = this.creature;
       this.scene.add(this.creature.holder);
     }
@@ -286,7 +288,8 @@ export class Game {
     if (this.lodForce >= 0) { P.ch.setLOD(this.lodForce); }
     else P.ch.setLodByDistance(this.camera.position.distanceTo(P.pos.clone().setY(1.5)), spec.lodBias * this.dynLodMul);
     this.fx.update(dts); this.studio.update(dts, this.time, P.pos);
-    this.studio.setBlob(0, P.pos, 0.95, P.grounded ? 0.7 : 0.35);
+    const pFlY = groundHeightAt(P.pos.x, P.pos.z);
+    this.studio.setBlob(0, new V3(P.pos.x, pFlY, P.pos.z), 0.95, P.grounded ? 0.7 : 0.35);
     if (this.creature) this.studio.setBlob(1, this.creature.pos.clone().addScaledVector(new V3(Math.sin(this.creature.yaw), 0, Math.cos(this.creature.yaw)), 0.25 * this.creature.scale), 3.9 * this.creature.scale, 0.72);
     this.updateCamera(dt, dts);
     this.post.cine.uniforms.uTime.value = this.time % 100;
@@ -310,6 +313,7 @@ export class Game {
     const diagTarget = P.aiming ? 1 : P.combatFocusT > 0 ? clamp(P.combatFocusT / 0.85, 0.45, 0.94) : P.raise > 0.22 ? 0.82 : P.reloadT > 0 ? 0.65 : 0;
     this.diagK = damp(this.diagK, diagTarget, diagTarget > this.diagK ? 7.2 : 4.2, dt);
     const spN = Math.hypot(P.vel.x, P.vel.z);
+    this.runK = damp(this.runK, P.sprinting ? 1 : P.running ? 0.65 : 0, 4.5, dt);
     this.sprintK = damp(this.sprintK, P.sprinting ? 1 : P.running ? 0.28 : 0, 3.2, dt);
     this.dodgeK = damp(this.dodgeK, P.dodgeT > 0 ? 1 : 0, 10, dt);
     this.landK = Math.max(this.landK - dt * 2.2, P.landT);
@@ -330,12 +334,12 @@ export class Game {
     const yaw = d ? d.yaw : this.camYaw;
     const basePitch = d ? d.pitch : this.camPitch;
     const pitch = basePitch + this.kick * 0.55;
-    // Cinematic diagonal over-the-shoulder camera: glides diagonally right & forward when using/aiming/firing the shotgun!
+    // Keep the hero offset further to the side away from the center crosshair + cinematic diagonal weapon angle!
     const wpnK = Math.max(this.aimK, this.diagK);
-    const baseDist = d ? d.dist : lerp(this.camDist, Math.min(this.camDist, 1.24), wpnK);
-    const dist = baseDist - this.sprintK * 0.10 + P.landT * 0.12 - this.aimK * 0.06;
-    const sideBase = clamp(this.camDist * 0.34, 0.5, 0.9);
-    const offX = d ? d.offX : lerp(sideBase, 1.28, this.diagK) + this.aimK * 0.08;
+    const baseDist = d ? d.dist : lerp(this.camDist, Math.min(this.camDist, 1.32), wpnK);
+    const dist = baseDist - this.sprintK * 0.12 + P.landT * 0.12 - this.aimK * 0.05;
+    const sideBase = clamp(this.camDist * 0.44 + 0.18, 0.90, 1.34);
+    const offX = d ? d.offX : lerp(sideBase, 1.44, this.diagK) + this.aimK * 0.08;
     const camYOff = lerp(0.14, 0.04, this.diagK);
 
     // Pivot tracks shoulder height with subtle low-angle cinematic drop when diagonal framing engages
@@ -353,11 +357,12 @@ export class Game {
     // Stabilized shake-free camera position & convergent diagonal look ray for reticle accuracy!
     const camPosStable = this.pivot.clone().addScaledVector(f3Base, -dist).addScaledVector(right, offX).add(new V3(0, camYOff, 0));
     const camPos = this.pivot.clone().addScaledVector(f3, -dist).addScaledVector(right, offX).add(new V3(0, camYOff, 0));
-    // walking / running camera motion (weight of each heavy armored footstep)
-    const gw = P.ch.gaitW, ph = P.ch.phase, run = this.sprintK;
-    const bobY = Math.sin(ph * Math.PI * 4) * (0.017 + 0.018 * run) * gw, bobX = Math.sin(ph * Math.PI * 2) * (0.011 + 0.012 * run) * gw;
-    camPos.addScaledVector(right, bobX * (1 - wpnK * 0.5)); camPos.y += bobY * (1 - wpnK * 0.45) + this.bump * 0.052;
-    camPos.addScaledVector(right, P.accel.x * 0.005).addScaledVector(f3, P.accel.z * 0.0035);
+    // walking / running camera motion (dynamic armored footstep bob + camera sway while running!)
+    const gw = P.ch.gaitW, ph = P.ch.phase, run = this.sprintK, runFull = this.runK;
+    const bobY = Math.sin(ph * Math.PI * 4) * (0.018 + 0.032 * runFull) * gw;
+    const bobX = Math.sin(ph * Math.PI * 2) * (0.012 + 0.028 * runFull) * gw;
+    camPos.addScaledVector(right, bobX * (1 - wpnK * 0.45)); camPos.y += bobY * (1 - wpnK * 0.4) + this.bump * 0.058;
+    camPos.addScaledVector(right, P.accel.x * 0.0055).addScaledVector(f3, P.accel.z * 0.004);
     // Heavy shotgun blast camera shake + subtle heavy-armor walking tremor + sprint rumble
     const sh = (this.shakeAmt + this.walkShake * 0.45 + run * 0.32 + this.dodgeK * 0.2) * SETTINGS.shake, t = this.time;
     camPos.x += this.noise(t * 1.4, 1) * 0.032 * sh;
@@ -375,7 +380,8 @@ export class Game {
     const focusLive = this.pivot.clone().addScaledVector(f3, 16.5);
     const look = d ? camPos.clone().addScaledVector(f3, 24) : focusLive;
     cam.lookAt(look);
-    const roll = clamp(-P.turnRate * 0.010 - P.accel.x * 0.0016, -0.04, 0.04) - this.diagK * 0.022 + this.noise(t * 1.5, 21) * 0.011 * sh;
+    const runRoll = Math.sin(ph * Math.PI * 2) * (0.018 * runFull + 0.006 * run) * gw;
+    const roll = clamp(-P.turnRate * 0.011 - P.accel.x * 0.0018, -0.045, 0.045) - this.diagK * 0.022 + runRoll + this.noise(t * 1.5, 21) * 0.011 * sh;
     cam.rotateZ(roll * Math.max(0.5, SETTINGS.shake));
     cam.rotateX(this.noise(t * 1.5, 5) * 0.008 * sh);
 
@@ -387,9 +393,9 @@ export class Game {
     if (!this.hasLastCam) { this.lastYaw = yaw; this.lastPitch = pitch; this.hasLastCam = true; }
     const dyaw = yaw - this.lastYaw, dpitch = pitch - this.lastPitch; this.lastYaw = yaw; this.lastPitch = pitch;
     const u = this.post.cine.uniforms; const mb = SETTINGS.motionBlur;
-    u.uBlur.value = damp(u.uBlur.value, clamp(this.sprintK * 0.65 + this.dodgeK * 0.65 + this.landK * 0.2 + this.shakeAmt * 0.18, 0, 1.1) * mb, 11, dt);
-    u.uDistort.value = (this.sprintK * 0.11 + P.recoil * 0.075) * SETTINGS.fovEffect * Math.min(1, mb + 0.3);
-    u.uChroma.value = 0.0006 + this.sprintK * 0.0012 + this.shakeAmt * 0.0014;
+    u.uBlur.value = damp(u.uBlur.value, clamp(this.runK * 0.45 + this.sprintK * 0.55 + this.dodgeK * 0.72 + this.landK * 0.2 + this.shakeAmt * 0.18, 0, 1.25) * mb, 11, dt);
+    u.uDistort.value = (this.runK * 0.08 + this.sprintK * 0.09 + this.dodgeK * 0.16 + P.recoil * 0.075) * SETTINGS.fovEffect * Math.min(1, mb + 0.35);
+    u.uChroma.value = 0.0006 + this.runK * 0.0008 + this.sprintK * 0.0009 + this.dodgeK * 0.0018 + this.shakeAmt * 0.0014;
     u.uDir.value.set(clamp(dyaw * 0.12 * mb, -0.0028, 0.0028), clamp(-dpitch * 0.12 * mb, -0.0028, 0.0028));
     u.uHurt.value = P.hurtFlash * 0.8;
     u.uFlash.value = this.fx.flashLight.intensity / 480;
@@ -413,6 +419,20 @@ export class Game {
     } else {
       this.blast = 0;
       u.uBlast.value = 0;
+    }
+
+    // Dodge air-displacement refraction wave behind/around player
+    if (this.dodgeWave > 0.005) {
+      this.dodgeWaveT = Math.min(1, this.dodgeWaveT + dt * 2.5);
+      this.dodgeWave *= Math.exp(-4.2 * dt);
+      cam.updateMatrixWorld();
+      const dProj = this.dodgeWorld.clone().project(cam);
+      u.uDodgeOrigin.value.set(clamp(dProj.x * 0.5 + 0.5, 0.1, 0.9), clamp(dProj.y * 0.5 + 0.5, 0.1, 0.9));
+      u.uDodge.value = this.dodgeWave;
+      u.uDodgeT.value = this.dodgeWaveT;
+    } else {
+      this.dodgeWave = 0;
+      u.uDodge.value = 0;
     }
 
     // Stabilized aim point from convergent diagonal sight ray!

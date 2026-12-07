@@ -346,6 +346,7 @@ class LocoMixer {
   strafeCounterYaw = 0;
   private prevU = 0;
   private stepCool = 0;
+  private stepDwellT = 0;
   private wasGrounded = true;
 
   constructor(data: { clips: Record<string, LocoClip> }) {
@@ -466,13 +467,16 @@ class LocoMixer {
     this.strafeCounterYaw = -(this.weights.strafeLWalk * 0.65 + this.weights.strafeL * 0.72)
       + (this.weights.strafeRWalk * 0.65 + this.weights.strafeR * 0.72);
 
-    // Advance clip clocks with HEAVY ARMORED timeScales (slightly slower to convey massive iron armor weight!)
+    this.stepDwellT = Math.max(0, this.stepDwellT - dt);
+    const cadenceMul = this.stepDwellT > 0 ? lerp(lerp(0.14, 0.85, 1 - Math.min(1, this.stepDwellT / 0.14)), 1.0, runK * 0.6) : 1.0;
+
+    // Advance clip clocks with HEAVY ARMORED CADENCE (brief hydraulic plant pause on every footstep!)
     this.times.idle += dt * 0.85;
-    const walkRate = backward ? -clamp(0.55 + sp * 0.16, 0.55, 0.76) : clamp(0.60 + sp * 0.14, 0.62, 0.82);
+    const walkRate = (backward ? -clamp(0.58 + sp * 0.16, 0.58, 0.80) : clamp(0.64 + sp * 0.15, 0.66, 0.88)) * cadenceMul;
     this.times.walk += dt * walkRate;
-    const runRate = lerp(0.76, 0.96, sprK); // heavy armored run -> driving sprint
+    const runRate = lerp(0.78, 0.98, sprK) * (this.stepDwellT > 0 ? 0.58 : 1.0); // heavy armored run -> driving sprint
     this.times.run += dt * runRate;
-    const stWalkRate = clamp(0.64 + sp * 0.12, 0.65, 0.82);
+    const stWalkRate = clamp(0.64 + sp * 0.12, 0.65, 0.82) * cadenceMul;
     this.times.strafeLWalk += dt * stWalkRate;
     this.times.strafeRWalk += dt * stWalkRate;
     this.times.strafeL += dt * 0.80;
@@ -495,8 +499,8 @@ class LocoMixer {
       };
       const pw = 0.68 + 0.28 * runK + 0.34 * sprK;
       if (this.stepCool <= 0) {
-        if (c.stepsL.some(crossed)) { onStep('L', pw); this.stepCool = 0.26; }
-        else if (c.stepsR.some(crossed)) { onStep('R', pw); this.stepCool = 0.26; }
+        if (c.stepsL.some(crossed)) { onStep('L', pw); this.stepCool = 0.26; this.stepDwellT = dom === 'walk' || dom === 'strafeLWalk' || dom === 'strafeRWalk' ? 0.135 : 0.055; }
+        else if (c.stepsR.some(crossed)) { onStep('R', pw); this.stepCool = 0.26; this.stepDwellT = dom === 'walk' || dom === 'strafeLWalk' || dom === 'strafeRWalk' ? 0.135 : 0.055; }
       }
       this.prevU = u;
     }
@@ -783,7 +787,7 @@ export class Character {
     const dt = p.dt; this.time += dt;
     const hp = this.holder.position.clone(), hq = this.holder.quaternion.clone();
     this.holder.position.set(0, 0, 0); this.holder.quaternion.identity();
-    for (const n in this.bones) { if (n.startsWith('Cape')) continue; this.bones[n].quaternion.copy(this.restQ[n]); this.bones[n].position.copy(this.restP[n]); }
+    for (const n in this.bones) { if (n.startsWith('Cape') || n.startsWith('Tabard')) continue; this.bones[n].quaternion.copy(this.restQ[n]); this.bones[n].position.copy(this.restP[n]); }
     const sp = p.speed;
     const gTarget = p.grounded ? sstep(0.15, 0.9, sp) : 0;
     this.gaitW = damp(this.gaitW, gTarget, 9, dt);
@@ -814,21 +818,21 @@ export class Character {
       S.stompV += ((-S.stomp) * 95 - S.stompV * 13) * dt;
       S.stomp = clamp(S.stomp + S.stompV * dt, -0.026, 0.01);
 
-      // ---- SEMI-ROBOTIC GAIT OVERLAY: weighty servo-driven pelvis/torso with organic easing (never rigid or locked) ----
+      // ---- IMPOSING ROBOTIC ARMOR GAIT: deliberate servo hold & heavy hydraulic settle on each boot plant! ----
       const gw = this.gaitW * (p.grounded ? 1 : 0);
       const ph2 = this.phase * Math.PI * 2;
-      // soft-square wave: holds near the extremes (mechanical dwell) but always eased (organic transitions)
-      const sq = (x: number) => Math.tanh(1.7 * Math.sin(x)) / Math.tanh(1.7);
-      const sq2 = (x: number) => Math.tanh(1.7 * Math.sin(x + 1.1)) / Math.tanh(1.7);
-      const walkAmt = gw * (1 - run * 0.35);
-      this.mech.roll = damp(this.mech.roll, sq(ph2) * 0.052 * walkAmt, 16, dt);
-      this.mech.yaw = damp(this.mech.yaw, sq(ph2) * 0.060 * walkAmt, 16, dt);
-      this.mech.pitch = damp(this.mech.pitch, (0.032 + 0.018 * Math.abs(sq2(ph2 * 2))) * gw + run * 0.03 * gw, 12, dt);
-      this.mech.sway = damp(this.mech.sway, sq(ph2) * 0.0105 * gw, 14, dt);
+      // sharper servo plateau holds at step extremes (mechanical pause before lifting next heavy iron boot)
+      const sq = (x: number) => Math.tanh(2.55 * Math.sin(x)) / Math.tanh(2.55);
+      const sq2 = (x: number) => Math.tanh(2.4 * Math.sin(x + 1.1)) / Math.tanh(2.4);
+      const walkAmt = gw * (1 - run * 0.32);
+      this.mech.roll = damp(this.mech.roll, sq(ph2) * 0.068 * walkAmt, 20, dt);
+      this.mech.yaw = damp(this.mech.yaw, sq(ph2) * 0.076 * walkAmt, 20, dt);
+      this.mech.pitch = damp(this.mech.pitch, (0.042 + 0.024 * Math.abs(sq2(ph2 * 2))) * gw + run * 0.032 * gw, 16, dt);
+      this.mech.sway = damp(this.mech.sway, sq(ph2) * 0.014 * gw, 18, dt);
       hipsOff.x += this.mech.sway;
-      // hydraulic servo "settle" on each plant (short asymmetric pulse) -> small extra hips drop
-      this.mech.pulse = Math.max(this.mech.pulse - dt * 5.5, 0);
-      hipsOff.y -= this.mech.pulse * 0.0095;
+      // pronounced hydraulic servo settle when each steel boot slams onto the floor
+      this.mech.pulse = Math.max(this.mech.pulse - dt * 4.8, 0);
+      hipsOff.y -= this.mech.pulse * 0.0155;
 
       const drop = p.crouch + p.landT * 0.10 + p.dodge * 0.10 - S.stomp;
       hipsOff.y -= drop;

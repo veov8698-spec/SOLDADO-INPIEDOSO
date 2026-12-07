@@ -41,12 +41,12 @@ export class Particles {
         }
         void main(){
           float d = length(vUv);
-          float n = wnoise(vUv * 2.2 + vec2(vR * 1.7, -vR * 1.3)) * 0.22;
-          float n2 = wnoise(vUv * 4.5 - vec2(vR * 2.3, vR * 1.1)) * 0.10;
-          float a = smoothstep(1.0, 0.12, d + n + n2);
-          a = pow(a, 1.55);
-          // subtle wispy cloud shading (brighter upper edge, darker core)
-          vec3 col = vC * (0.85 + 0.25 * (vUv.y * 0.5 + 0.5) + n * 0.25);
+          float n = wnoise(vUv * 2.2 + vec2(vR * 1.7, -vR * 1.3)) * 0.16;
+          float n2 = wnoise(vUv * 4.5 - vec2(vR * 2.3, vR * 1.1)) * 0.08;
+          float a = smoothstep(0.96, 0.04, d + n + n2);
+          a = pow(a, 2.15);
+          // soft realistic diffuse vapor shading without hard sprite borders
+          vec3 col = vC * (0.88 + 0.16 * (vUv.y * 0.5 + 0.5) + n * 0.15);
           gl_FragColor = vec4(col, a * vA);
         }`,
     });
@@ -202,27 +202,49 @@ export class FX {
       v.copy(d).multiplyScalar(4 + R() * 10).add(new THREE.Vector3(this.r(4), this.r(4), this.r(4)));
       this.smoke.spawn(at(0.12), v, 0.008 + R() * 0.012, 0.5 + R() * 0.8, 0x1c1612, 0.9, 0, 1.5, 6);
     }
-    // 7) smoke: hot orange-lit puff + thick cordite cloud + lingering soot ring
-    for (let i = 0; i < 6; i++) {
-      v.copy(d).multiplyScalar(1.5 + R() * 3).addScaledVector(rt, this.r(2)).addScaledVector(u2, this.r(2) + 0.2);
-      this.glow.spawn(at(0.2 + R() * 0.3), v, 0.2 + R() * 0.12, 0.28 + R() * 0.12, 0x9a3010, 0.24, 0.55, 2.5, -0.2);
+    // 7) smoke: subtle natural cordite wisps & soft dissipating powder cloud
+    for (let i = 0; i < 4; i++) {
+      v.copy(d).multiplyScalar(1.5 + R() * 2.8).addScaledVector(rt, this.r(1.8)).addScaledVector(u2, this.r(1.8) + 0.2);
+      this.glow.spawn(at(0.2 + R() * 0.25), v, 0.18 + R() * 0.1, 0.24 + R() * 0.1, 0x8a2c12, 0.14, 0.45, 2.5, -0.2);
     }
-    for (let i = 0; i < 24; i++) {
-      const ang = (i / 24) * Math.PI * 2 + R() * 0.3, radial = 1.2 + R() * 2.6;
-      v.copy(d).multiplyScalar(2.6 + R() * 6.5).addScaledVector(rt, Math.cos(ang) * radial).addScaledVector(u2, Math.sin(ang) * radial + 0.45);
-      this.smoke.spawn(at(0.16 + R() * 0.4), v, 0.2 + R() * 0.2, 2.4 + R() * 2.4, i < 8 ? 0x6a5a4c : 0x4e4b48, 0.34, 1.5 + R() * 0.9, 2.1, -0.3);
+    for (let i = 0; i < 16; i++) {
+      const ang = (i / 16) * Math.PI * 2 + R() * 0.35, radial = 1.0 + R() * 2.4;
+      v.copy(d).multiplyScalar(2.4 + R() * 5.8).addScaledVector(rt, Math.cos(ang) * radial).addScaledVector(u2, Math.sin(ang) * radial + 0.4);
+      this.smoke.spawn(at(0.16 + R() * 0.35), v, 0.18 + R() * 0.18, 2.0 + R() * 2.0, i < 6 ? 0x564c44 : 0x3f3d3b, 0.15, 1.35 + R() * 0.85, 2.3, -0.25);
     }
   }
-  /** Small, low-energy dust kicked up by a heavy boot plant (reddish stone dust) */
+  /** Swirling dust kickback & grit wake left behind on armored dodges */
+  dodgeDust(p: THREE.Vector3, dodgeDir: THREE.Vector3, power = 1) {
+    const v = new THREE.Vector3();
+    const back = dodgeDir.clone().setY(0).normalize().negate();
+    const side = new THREE.Vector3(-back.z, 0, back.x);
+    const nSmoke = Math.max(2, Math.round(7 * power));
+    for (let i = 0; i < nSmoke; i++) {
+      const spread = (Math.random() - 0.5) * 2.2;
+      v.copy(back).multiplyScalar(1.4 + Math.random() * 2.8 * power)
+        .addScaledVector(side, spread)
+        .add(new THREE.Vector3(0, 0.18 + Math.random() * 0.55, 0));
+      const spawnP = p.clone().addScaledVector(back, 0.2 + Math.random() * 0.45)
+        .addScaledVector(side, (Math.random() - 0.5) * 0.65)
+        .add(new THREE.Vector3(0, 0.08 + Math.random() * 0.22, 0));
+      this.smoke.spawn(spawnP, v, 0.12 + Math.random() * 0.16, 0.85 + Math.random() * 0.65, i % 2 ? 0x625850 : 0x4b443e, 0.13 + Math.random() * 0.06, 0.65 + Math.random() * 0.5, 2.1, -0.14);
+    }
+    const nGrit = Math.max(2, Math.round(6 * power));
+    for (let i = 0; i < nGrit; i++) {
+      v.copy(back).multiplyScalar(2.6 + Math.random() * 3.8).add(new THREE.Vector3(this.r(2.0), 0.7 + Math.random() * 1.4, this.r(2.0)));
+      this.smoke.spawn(p.clone().add(new THREE.Vector3(this.r(0.35), 0.05, this.r(0.35))), v, 0.012 + Math.random() * 0.014, 0.42 + Math.random() * 0.35, 0x3d342e, 0.55, 0, 1.3, 11);
+    }
+  }
+  /** Small, low-energy dust kicked up by a heavy boot plant (stone dust) */
   footDust(p: THREE.Vector3, power: number, speed: number, vel: THREE.Vector3) {
-    const n = Math.min(6, 2 + Math.floor(power * 2.2 + speed * 0.5));
+    const n = Math.min(5, 2 + Math.floor(power * 1.8 + speed * 0.4));
     const v = new THREE.Vector3();
     for (let i = 0; i < n; i++) {
-      v.set(this.r(0.9), 0.12 + Math.random() * 0.3, this.r(0.9)).addScaledVector(vel, -0.12 - Math.random() * 0.08);
-      this.smoke.spawn(p.clone().add(new THREE.Vector3(this.r(0.14), 0.0, this.r(0.14))), v, 0.026 + Math.random() * 0.04, 0.55 + Math.random() * 0.7, i % 2 ? 0x6d5a50 : 0x5a4a44, 0.1 + Math.random() * 0.1 + power * 0.04, 0.12 + Math.random() * 0.1, 2.4, -0.08);
+      v.set(this.r(0.85), 0.10 + Math.random() * 0.26, this.r(0.85)).addScaledVector(vel, -0.12 - Math.random() * 0.08);
+      this.smoke.spawn(p.clone().add(new THREE.Vector3(this.r(0.14), 0.0, this.r(0.14))), v, 0.032 + Math.random() * 0.04, 0.55 + Math.random() * 0.65, i % 2 ? 0x5c5048 : 0x4b413c, 0.065 + Math.random() * 0.055 + power * 0.025, 0.15 + Math.random() * 0.12, 2.4, -0.06);
     }
     if (power > 0.9 && speed > 2.5) { // tiny grit flung from the sole
-      for (let i = 0; i < 4; i++) { v.set(this.r(1.6), 0.5 + Math.random() * 0.9, this.r(1.6)).addScaledVector(vel, -0.2); this.smoke.spawn(p, v, 0.007 + Math.random() * 0.007, 0.35 + Math.random() * 0.25, 0x3c322d, 0.8, 0, 1.2, 9); }
+      for (let i = 0; i < 4; i++) { v.set(this.r(1.6), 0.5 + Math.random() * 0.9, this.r(1.6)).addScaledVector(vel, -0.2); this.smoke.spawn(p, v, 0.007 + Math.random() * 0.007, 0.35 + Math.random() * 0.25, 0x3c322d, 0.65, 0, 1.2, 9); }
     }
   }
   /** Sparse, soft metallic sparks (armor plate / boot steel on stone). No flash light, kept subtle on purpose */
@@ -233,13 +255,13 @@ export class FX {
       this.glow.spawn(p, v, 0.008 + Math.random() * 0.01, 0.16 + Math.random() * 0.3, Math.random() > 0.4 ? 0xffc27a : 0xffe6b0, 1.5, -0.004, 1.2, 9);
     }
   }
-  /** Realistic continuous barrel smoke ribbon that follows the exact 3D trajectory of the moving shotgun */
+  /** Subtle continuous barrel smoke wisps that follow the exact 3D trajectory of the moving shotgun */
   smokeTrail(prevPos: THREE.Vector3, curPos: THREE.Vector3, barrelDir: THREE.Vector3, dt: number, heat: number) {
     if (heat <= 0.02) return;
-    const rate = 26 * heat + 10; // particles/sec scales down smoothly as barrel cools
+    const rate = 20 * heat + 7;
     this.smokeAccum += dt * rate;
     const dist = prevPos.distanceTo(curPos);
-    const count = Math.min(4, Math.max(Math.floor(this.smokeAccum), dist > 0.06 ? 2 : 0));
+    const count = Math.min(3, Math.max(Math.floor(this.smokeAccum), dist > 0.06 ? 2 : 0));
     if (count <= 0) return;
     this.smokeAccum = Math.max(0, this.smokeAccum - count);
     const muzzleVel = curPos.clone().sub(prevPos).divideScalar(Math.max(dt, 1e-3));
@@ -247,15 +269,14 @@ export class FX {
     for (let i = 0; i < count; i++) {
       const t = (i + 0.5) / count;
       const spawnP = prevPos.clone().lerp(curPos, t).addScaledVector(barrelDir, 0.03);
-      // Inherit subtle gun swing momentum + gentle curl drift + warm upward buoyancy
       const swirl = performance.now() * 0.002 + i * 1.7;
       const v = muzzleVel.clone().multiplyScalar(0.16)
-        .addScaledVector(barrelDir, 0.28 * heat)
-        .add(new THREE.Vector3(Math.sin(swirl) * 0.14 + this.r(0.18), 0.34 + 0.28 * heat + Math.random() * 0.18, Math.cos(swirl) * 0.14 + this.r(0.18)));
-      const sz = 0.065 + 0.045 * heat + Math.random() * 0.03;
-      const alpha = (0.14 + 0.18 * heat);
-      const col = heat > 0.55 ? 0x878078 : 0x706e6a;
-      this.smoke.spawn(spawnP, v, sz, 1.45 + Math.random() * 0.95, col, alpha, 0.55 + 0.35 * heat, 1.4, -0.22);
+        .addScaledVector(barrelDir, 0.25 * heat)
+        .add(new THREE.Vector3(Math.sin(swirl) * 0.14 + this.r(0.16), 0.32 + 0.24 * heat + Math.random() * 0.16, Math.cos(swirl) * 0.14 + this.r(0.16)));
+      const sz = 0.054 + 0.038 * heat + Math.random() * 0.026;
+      const alpha = (0.065 + 0.085 * heat);
+      const col = heat > 0.55 ? 0x736d67 : 0x5c5a57;
+      this.smoke.spawn(spawnP, v, sz, 1.35 + Math.random() * 0.85, col, alpha, 0.45 + 0.28 * heat, 1.5, -0.18);
     }
   }
   /** Soft warm vapor rising gently from the glowing helmet visor (breath) and heated chestplate vents */
@@ -276,13 +297,13 @@ export class FX {
       const v = charVel.clone().multiplyScalar(0.24)
         .addScaledVector(headFwd, 0.12 + exhale * 0.22)
         .add(new THREE.Vector3(windX + this.r(0.09), 0.18 + exhale * 0.10 + Math.random() * 0.08, windZ + this.r(0.09)));
-      const sz = 0.026 + Math.random() * 0.018 + exhale * 0.012;
-      const alpha = 0.038 + exhale * 0.055;
-      this.smoke.spawn(spawnP, v, sz, 0.95 + Math.random() * 0.55, 0xe4dfd4, alpha, 0.17 + exhale * 0.08, 1.5, -0.18);
+      const sz = 0.024 + Math.random() * 0.016 + exhale * 0.010;
+      const alpha = 0.022 + exhale * 0.032;
+      this.smoke.spawn(spawnP, v, sz, 0.95 + Math.random() * 0.55, 0xd8d4cb, alpha, 0.15 + exhale * 0.07, 1.5, -0.18);
     }
 
-    // 2) Chestplate / collar warm armor vapor (very soft rising thermal wisps)
-    this.chestSteamAcc += dt * 5.8;
+    // 2) Chestplate / collar warm armor vapor (ultra soft rising wisps)
+    this.chestSteamAcc += dt * 4.5;
     while (this.chestSteamAcc >= 1) {
       this.chestSteamAcc -= 1;
       const side = new THREE.Vector3(-chestFwd.z, 0, chestFwd.x).normalize();
@@ -294,25 +315,25 @@ export class FX {
       const v = charVel.clone().multiplyScalar(0.20)
         .addScaledVector(chestFwd, 0.05 + Math.random() * 0.06)
         .add(new THREE.Vector3(windX * 1.1 + this.r(0.11), 0.24 + Math.random() * 0.14, windZ * 1.1 + this.r(0.11)));
-      const sz = 0.042 + Math.random() * 0.032;
-      const alpha = 0.030 + Math.random() * 0.026;
-      this.smoke.spawn(spawnP, v, sz, 1.15 + Math.random() * 0.70, 0xdad5cb, alpha, 0.24 + Math.random() * 0.10, 1.4, -0.16);
+      const sz = 0.038 + Math.random() * 0.026;
+      const alpha = 0.016 + Math.random() * 0.014;
+      this.smoke.spawn(spawnP, v, sz, 1.1 + Math.random() * 0.65, 0xd4d0c8, alpha, 0.2 + Math.random() * 0.08, 1.4, -0.16);
     }
   }
-  /** Warm eerie vapor/breath billowing slowly out of the giant creature's opening jaws */
+  /** Warm eerie vapor/breath billowing softly out of the giant creature's opening jaws */
   creatureBreath(mouthPos: THREE.Vector3, mouthFwd: THREE.Vector3, time: number, dt: number, intensity: number) {
     const k = Math.max(0, Math.min(1.5, intensity));
     const windAng = Math.sin(time * 0.27) * 0.65 + 0.55;
     const windX = Math.sin(windAng) * 0.24, windZ = Math.cos(windAng) * 0.24;
-    this.creatureBreathAcc += dt * (4.0 + k * 20.0);
+    this.creatureBreathAcc += dt * (3.5 + k * 14.0);
     while (this.creatureBreathAcc >= 1) {
       this.creatureBreathAcc -= 1;
       const spawnP = mouthPos.clone().add(new THREE.Vector3(this.r(0.32), this.r(0.14), this.r(0.22)));
       const v = mouthFwd.clone().multiplyScalar(0.55 + k * 1.15)
         .add(new THREE.Vector3(windX + this.r(0.35), 0.20 + k * 0.26 + Math.random() * 0.18, windZ + this.r(0.35)));
-      const sz = 0.14 + Math.random() * 0.10 + k * 0.09;
-      const alpha = 0.055 + k * 0.085;
-      this.smoke.spawn(spawnP, v, sz, 1.85 + Math.random() * 1.15, 0xcac8bc, alpha, 0.78 + k * 0.42, 1.45, -0.16);
+      const sz = 0.13 + Math.random() * 0.09 + k * 0.08;
+      const alpha = 0.028 + k * 0.042;
+      this.smoke.spawn(spawnP, v, sz, 1.75 + Math.random() * 1.05, 0xc2c0b6, alpha, 0.68 + k * 0.36, 1.45, -0.16);
     }
   }
   smokeLinger(p: THREE.Vector3, d: THREE.Vector3) {

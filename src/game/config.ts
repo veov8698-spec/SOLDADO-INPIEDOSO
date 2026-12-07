@@ -5,6 +5,25 @@ export const SHOTGUN_SCALE = 0.8;
 export const ROOM = { half: 30, height: 20 };
 
 export interface Obstacle { x: number; z: number; hx: number; hz: number; h: number; deco?: boolean }
+export const CREATURE_ALTAR = { x: 0, z: 8.6, rx: 4.9, rz: 5.5, step: 0.9, h: 0.56 };
+export function groundHeightAt(x: number, z: number): number {
+  const dx = Math.abs(x - CREATURE_ALTAR.x), dz = Math.abs(z - CREATURE_ALTAR.z);
+  if (dx <= CREATURE_ALTAR.rx && dz <= CREATURE_ALTAR.rz) return CREATURE_ALTAR.h;
+  if (dx <= CREATURE_ALTAR.rx + CREATURE_ALTAR.step && dz <= CREATURE_ALTAR.rz + CREATURE_ALTAR.step) return CREATURE_ALTAR.h * 0.5;
+  return 0;
+}
+
+export const BRICK_PILLARS: { x: number; z: number; hw: number; h: number; broken?: boolean; tilt?: number }[] = [
+  { x: -8.6, z: -2.4, hw: 0.72, h: 6.8 },
+  { x: 9.4, z: 0.8, hw: 0.72, h: 4.4, broken: true, tilt: 0.04 },
+  { x: -12.6, z: 11.4, hw: 0.78, h: 8.2 },
+  { x: 11.8, z: 12.6, hw: 0.76, h: 5.2, broken: true, tilt: -0.05 },
+  { x: -16.8, z: -13.6, hw: 0.80, h: 9.0 },
+  { x: 16.2, z: -14.5, hw: 0.72, h: 3.6, broken: true, tilt: 0.06 },
+  { x: -5.2, z: -15.0, hw: 0.68, h: 3.0, broken: true },
+  { x: 15.6, z: 6.4, hw: 0.75, h: 6.5 },
+];
+
 export const OBSTACLES: Obstacle[] = [
   { x: 11, z: -7, hx: 2.4, hz: 2.4, h: 1.5 },
   { x: -15, z: 9, hx: 1.2, hz: 1.2, h: 20 },
@@ -12,6 +31,7 @@ export const OBSTACLES: Obstacle[] = [
   { x: -9, z: -17, hx: 1.8, hz: 1.8, h: 1.1 },
   { x: -22, z: -6, hx: 0.9, hz: 4.0, h: 3.0 },
 ];
+for (const bp of BRICK_PILLARS) OBSTACLES.push({ x: bp.x, z: bp.z, hx: bp.hw, hz: bp.hw, h: bp.h, deco: true });
 /** Stone braziers (torches) scattered around the ruined temple cavern. Each one is also a collision pillar. */
 export const TORCHES = [
   { x: -12, z: -3 }, { x: 13, z: 2.5 }, { x: -6.5, z: 16 }, { x: 7.5, z: 19 },

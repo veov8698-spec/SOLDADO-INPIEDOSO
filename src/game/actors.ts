@@ -3,7 +3,7 @@ import { clone as skClone } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { Character, HandSpec, PoseIn, aimQ, dirQ, makeHand } from './rig';
 import { buildWeapon, Assets } from './assets';
 import { ATTACKS, READY, newSnap, sampleAttack } from './combat';
-import { clamp, lerp, sstep, SHOTGUN_SCALE, SWORD_SCALE } from './config';
+import { clamp, groundHeightAt, lerp, sstep, SHOTGUN_SCALE, SWORD_SCALE } from './config';
 import { collideCircle, rayWorld, ray_sphere } from './world';
 import { sfx } from './audio';
 import { FX } from './fx';
@@ -16,7 +16,7 @@ const RELOAD_DUR = 2.4;
 
 export interface Ctx {
   fx: FX; input: Input; camYaw: number; aimPoint: THREE.Vector3; enemies: Enemy[]; creature: Creature | null; player: Player; time: number;
-  hitStop: (t: number) => void; shake: (a: number) => void; camKick: (pitch: number) => void; blastFx: (muzzlePos: THREE.Vector3) => void; msg: (s: string) => void;
+  hitStop: (t: number) => void; shake: (a: number) => void; camKick: (pitch: number) => void; blastFx: (muzzlePos: THREE.Vector3) => void; dodgeFx?: (pos: THREE.Vector3) => void; msg: (s: string) => void;
 }
 const angDiff = (a: number, b: number) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d; };
 
@@ -91,7 +91,7 @@ export class Player {
       const c = this.ctxRef();
       // foot world position (update() runs with holder at identity -> rotate/translate manually)
       const fb = this.ch.bones[_f === 'L' ? 'FootL' : 'FootR'], tb = this.ch.bones[_f === 'L' ? 'ToeL' : 'ToeR'];
-      const fp = (tb || fb).getWorldPosition(new V3()).applyAxisAngle(new V3(0, 1, 0), this.yaw).add(this.pos); fp.y = 0.03;
+      const fp = (tb || fb).getWorldPosition(new V3()).applyAxisAngle(new V3(0, 1, 0), this.yaw).add(this.pos); fp.y = groundHeightAt(fp.x, fp.z) + 0.03;
       const spd = Math.hypot(this.vel.x, this.vel.z);
       c.fx.footDust(fp, pw, spd, this.vel);
       // occasional metallic spark where steel boot plate / armor edge scrapes the stone
@@ -204,7 +204,8 @@ export class Player {
     // ----- dodge -----
     if (inp.shiftTap && !this.dead && this.grounded && this.dodgeT <= 0 && this.stagger <= 0 && this.stam >= 18) {
       this.stam -= 18; this.stamDelay = 0.9; this.dodgeT = 0.58; this.iframes = Math.max(this.iframes, 0.38);
-      this.dodgeDir.copy(moving ? dir : new V3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw))); sfx.dodge(); ctx.fx.dust(this.pos.clone(), 7, 1.5, 0.7);
+      this.dodgeDir.copy(moving ? dir : new V3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw)));
+      sfx.dodge(); ctx.fx.dodgeDust(this.pos, this.dodgeDir, 1.35); ctx.dodgeFx?.(this.pos);
     }
 
     // ----- shotgun requests (only fire on clean click, never when dragging 360 camera!) -----
@@ -256,6 +257,7 @@ export class Player {
     if (this.dodgeT > 0) {
       this.dodgeT -= dt; const u = 1 - this.dodgeT / 0.58; const sp = lerp(9.5, 1.5, sstep(0, 1, u));
       this.vel.copy(this.dodgeDir).multiplyScalar(sp);
+      if (this.dodgeT > 0.14) ctx.fx.dodgeDust(this.pos, this.dodgeDir, clamp(0.62 * dt * 60, 0.22, 0.85));
     } else if (!strafeLock && this.grounded) {
       // Free-roam: always steer velocity strictly along character's facing boots -> ZERO sideways skating!
       const curSp = Math.hypot(this.vel.x, this.vel.z);
@@ -271,7 +273,9 @@ export class Player {
 
     // ----- integrate / collide -----
     this.pos.x += this.vel.x * dt; this.pos.z += this.vel.z * dt;
-    if (!this.grounded) { this.vy -= 24 * dt; this.pos.y += this.vy * dt; if (this.pos.y <= 0) { this.pos.y = 0; const imp = -this.vy; this.vy = 0; this.grounded = true; this.landT = clamp(imp / 9, 0.4, 1); sfx.land(this.landT); ctx.shake(1.1 * this.landT); ctx.fx.dust(this.pos.clone(), 12, 2.2, 0.9); ctx.camKick(-0.03 * this.landT); ctx.fx.decal(this.pos.clone(), new V3(0, 1, 0), 0.8); this.stepEvents += 2; } }
+    const flY = groundHeightAt(this.pos.x, this.pos.z);
+    if (!this.grounded) { this.vy -= 24 * dt; this.pos.y += this.vy * dt; if (this.pos.y <= flY) { this.pos.y = flY; const imp = -this.vy; this.vy = 0; this.grounded = true; this.landT = clamp(imp / 9, 0.4, 1); sfx.land(this.landT); ctx.shake(1.1 * this.landT); ctx.fx.dust(this.pos.clone(), 9, 1.9, 0.75); ctx.camKick(-0.03 * this.landT); ctx.fx.decal(this.pos.clone(), new V3(0, 1, 0), 0.7); this.stepEvents += 2; } }
+    else { this.pos.y = lerp(this.pos.y, flY, 1 - Math.exp(-18 * dt)); }
     this.landT = Math.max(0, this.landT - dt * 1.9);
     collideCircle(this.pos, 0.75);
     for (const e of ctx.enemies) { if (e.dead) continue; const d = this.pos.clone().sub(e.pos).setY(0); const l = d.length(), r = 0.75 + 0.8 * e.size; if (l < r && l > 1e-4) this.pos.addScaledVector(d, (r - l) / l * 0.8); }

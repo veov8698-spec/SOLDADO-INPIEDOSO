@@ -13,16 +13,29 @@ const CinematicShader = {
     uVig: { value: 0.64 }, uTime: { value: 0 }, uGrain: { value: 0.022 }, uDistort: { value: 0 },
     uHurt: { value: 0 }, uFlash: { value: 0 }, uAimBlur: { value: 0 },
     uBlast: { value: 0 }, uBlastT: { value: 0 }, uHeat: { value: 0 }, uHeatOrigin: { value: new THREE.Vector2(0.5, 0.5) }, uBlastOrigin: { value: new THREE.Vector2(0.54, 0.48) },
+    uDodge: { value: 0 }, uDodgeT: { value: 0 }, uDodgeOrigin: { value: new THREE.Vector2(0.35, 0.45) },
   },
   vertexShader: 'varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
   fragmentShader: `
-    uniform sampler2D tDiffuse; uniform float uBlur,uChroma,uVig,uTime,uGrain,uDistort,uHurt,uFlash,uAimBlur,uBlast,uBlastT,uHeat;
-    uniform vec2 uDir,uBlastOrigin,uHeatOrigin;
+    uniform sampler2D tDiffuse; uniform float uBlur,uChroma,uVig,uTime,uGrain,uDistort,uHurt,uFlash,uAimBlur,uBlast,uBlastT,uHeat,uDodge,uDodgeT;
+    uniform vec2 uDir,uBlastOrigin,uHeatOrigin,uDodgeOrigin;
     varying vec2 vUv;
     float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233)))*43758.5453); }
     void main(){
       vec2 c = vUv - 0.5; float r2 = dot(c,c);
       vec2 uv = vUv + c * r2 * uDistort;
+
+      // Armored dodge air-displacement slipstream & refraction wave
+      if (uDodge > 0.005) {
+        vec2 dd = uv - uDodgeOrigin;
+        vec2 ddAsp = vec2(dd.x * 1.55, dd.y);
+        float dDist = length(ddAsp);
+        float ring = mix(0.05, 0.58, uDodgeT);
+        float bandD = exp(-pow((dDist - ring) / 0.085, 2.0));
+        float shear = sin((dDist - ring) * 32.0) * bandD * uDodge;
+        vec2 dirD = dDist > 0.001 ? dd / dDist : vec2(0.0);
+        uv += dirD * shear * 0.018 + vec2(-dirD.y, dirD.x) * bandD * uDodge * 0.007;
+      }
 
       // Shotgun blast screen-space shockwave refraction ring expanding from muzzle
       float blastChroma = 0.0;
@@ -137,7 +150,7 @@ export class Post {
     (this.gtao as any).render = (...a: any[]) => { hideForAO.forEach((o) => (o.visible = false)); (orig as any)(...a); hideForAO.forEach((o) => (o.visible = true)); };
     this.composer.addPass(this.gtao);
 
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(pw, ph), 0.25, 0.40, 1.16);
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(pw, ph), 0.19, 0.48, 1.30);
     this.composer.addPass(this.bloom);
     this.cine = new ShaderPass(CinematicShader as any); this.composer.addPass(this.cine);
     this.composer.addPass(new OutputPass());

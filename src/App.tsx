@@ -2,13 +2,30 @@ import { useEffect, useRef, useState } from 'react';
 import { Game, hud } from './game/game';
 import { QUALITY_PRESETS, QualityPreset, SETTINGS } from './game/config';
 
-const keyCls = 'inline-flex min-w-9 justify-center rounded-sm border border-amber-900/50 bg-black/55 px-1.5 py-0.5 text-[11px] font-semibold tracking-wide text-amber-200/90';
-
-function Bar({ v, max, color, h = 10, glow }: { v: number; max: number; color: string; h?: number; glow?: string }) {
+function Bar({ v, max, color, h = 6 }: { v: number; max: number; color: string; h?: number }) {
   return (
-    <div className="relative overflow-hidden border border-black/80 bg-black/70" style={{ height: h, clipPath: 'polygon(0 0, 100% 0, calc(100% - 8px) 100%, 0 100%)' }}>
-      <div className="h-full transition-[width] duration-100" style={{ width: `${Math.max(0, (v / max) * 100)}%`, background: color, boxShadow: glow }} />
+    <div className="relative overflow-hidden bg-zinc-950/80 border border-white/10" style={{ height: h }}>
+      <div className="h-full transition-[width] duration-100" style={{ width: `${Math.max(0, (v / max) * 100)}%`, background: color }} />
     </div>
+  );
+}
+
+function ShotgunIcon({ active }: { active: boolean }) {
+  return (
+    <svg width="42" height="18" viewBox="0 0 42 18" fill="none" className={active ? 'text-stone-100' : 'text-stone-500'}>
+      <path d="M2 10.5L9 9.5L13 8.5H39V10.5H27L25 12H15L12 13.5L6.5 16L2 14.5V10.5Z" fill="currentColor" opacity="0.9" />
+      <rect x="17" y="10.8" width="9" height="2.2" rx="0.5" fill="currentColor" opacity="0.65" />
+      <rect x="14" y="6.8" width="23" height="1.5" fill="currentColor" opacity="0.75" />
+    </svg>
+  );
+}
+
+function StimIcon({ active }: { active: boolean }) {
+  return (
+    <svg width="20" height="24" viewBox="0 0 20 24" fill="none" className={active ? 'text-stone-100' : 'text-stone-500'}>
+      <rect x="6" y="6" width="8" height="14" rx="1.5" stroke="currentColor" strokeWidth="1.4" />
+      <path d="M8 2H12M10 2V6M10 10V16M7 13H13" stroke="currentColor" strokeWidth="1.4" strokeLinecap="square" />
+    </svg>
   );
 }
 
@@ -35,18 +52,19 @@ function Toggle({ label, k, tick }: { label: string; k: keyof typeof SETTINGS; t
 }
 
 function Minimap({ s }: { s: typeof hud }) {
-  const R = 78;
+  const R = 52;
   return (
-    <div className="relative rounded-full border border-stone-500/50 bg-black/55" style={{ width: R * 2, height: R * 2, boxShadow: '0 0 0 3px rgba(20,18,16,.8), inset 0 0 30px rgba(0,0,0,.8)' }}>
-      <div className="absolute inset-0 rounded-full opacity-30" style={{ background: 'repeating-radial-gradient(circle at 50% 50%, transparent 0 25px, rgba(180,150,110,.5) 26px 27px)' }} />
+    <div className="relative rounded-full border border-white/15 bg-zinc-950/65 backdrop-blur-xs" style={{ width: R * 2, height: R * 2 }}>
+      <div className="absolute inset-0 rounded-full opacity-20" style={{ background: 'repeating-radial-gradient(circle at 50% 50%, transparent 0 16px, rgba(200,200,205,.35) 17px 18px)' }} />
+      <div className="absolute left-1/2 top-0 bottom-0 w-px bg-white/5" />
+      <div className="absolute top-1/2 left-0 right-0 h-px bg-white/5" />
       {s.enemies.map((e, i) => {
         const cy = Math.cos(s.yaw), sy = Math.sin(s.yaw);
-        // rotate world offset into camera-up frame; forward(sin,cos), left(cos,-sin)
         const fwd = e.x * Math.sin(s.yaw) + e.z * Math.cos(s.yaw), left = e.x * cy - e.z * sy;
-        const sc = R / 34; let x = -left * sc, y = -fwd * sc; const l = Math.hypot(x, y); if (l > R - 6) { x *= (R - 6) / l; y *= (R - 6) / l; }
-        return <div key={i} className="absolute h-2 w-2 rounded-full" style={{ left: R + x - 4, top: R + y - 4, background: e.alive ? '#ef3b2d' : '#4a2a26', boxShadow: e.alive ? '0 0 8px #ff2a1a' : 'none' }} />;
+        const sc = R / 34; let x = -left * sc, y = -fwd * sc; const l = Math.hypot(x, y); if (l > R - 5) { x *= (R - 5) / l; y *= (R - 5) / l; }
+        return <div key={i} className="absolute h-1.5 w-1.5 rounded-full" style={{ left: R + x - 3, top: R + y - 3, background: e.alive ? '#c9382e' : '#3a2422' }} />;
       })}
-      <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2" style={{ width: 0, height: 0, borderLeft: '6px solid transparent', borderRight: '6px solid transparent', borderBottom: '14px solid #e9e2d4' }} />
+      <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2" style={{ width: 0, height: 0, borderLeft: '4px solid transparent', borderRight: '4px solid transparent', borderBottom: '9px solid #d4d4d8' }} />
     </div>
   );
 }
@@ -130,33 +148,25 @@ export default function App() {
   const ringCirc = 2 * Math.PI * spreadR;
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-black text-stone-200 select-none" style={{ cursor: started && !paused && !showCfg && s.locked ? 'none' : 'default', fontFamily: '"Cinzel", "Trajan Pro", Georgia, serif' }}>
+    <div className="relative h-screen w-screen overflow-hidden bg-black text-stone-200 select-none" style={{ cursor: started && !paused && !showCfg && s.locked ? 'none' : 'default', fontFamily: 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif' }}>
       <canvas ref={canvasRef} className="absolute inset-0 h-full w-full" onClick={() => { if (started && paused) enter(); }} />
 
       {ready && started && !paused && !showCfg && (
         <>
-          {/* top-left vitals */}
-          <div className="pointer-events-none absolute left-8 top-6 flex items-start gap-3">
-            <div className="flex h-16 w-16 items-center justify-center rounded-full border-2 border-stone-500/70 bg-gradient-to-b from-stone-800 to-black text-2xl text-amber-500/80" style={{ boxShadow: '0 0 14px rgba(0,0,0,.9), inset 0 0 12px rgba(255,160,40,.15)' }}>☠</div>
-            <div className="mt-1 w-[430px] space-y-1.5">
-              <Bar v={s.hp} max={s.hpMax} h={13} color="linear-gradient(#e0392b,#8c1710)" glow="0 0 10px rgba(255,40,20,.45)" />
-              <Bar v={s.reloading ? 0 : 100} max={100} h={4} color="#2d4d63" />
-              <div className="w-[330px]"><Bar v={s.stam} max={100} h={9} color="linear-gradient(#e0a233,#a8661a)" /></div>
+          {/* top-left minimal tactical vitals */}
+          <div className="pointer-events-none absolute left-7 top-6 w-64 space-y-1.5">
+            <div className="flex items-center justify-between text-[10px] font-medium uppercase tracking-[0.22em] text-stone-400">
+              <span>Integridade</span>
+              <span className="tabular-nums text-stone-300">{Math.ceil(s.hp)}</span>
             </div>
+            <Bar v={s.hp} max={s.hpMax} h={5} color="#9e2a24" />
+            <div className="w-48 pt-0.5"><Bar v={s.stam} max={100} h={3} color="#a88446" /></div>
           </div>
-          {/* controls legend */}
-          <div className="pointer-events-none absolute left-8 top-40 space-y-1.5 text-[12px] text-stone-300/90">
-            {[['W A S D', 'Andar'], ['Mouse', 'Câmera 360°'], ['Scroll', 'Zoom'], ['RMB', 'Mirar'], ['LMB', 'Atirar'], ['R', 'Recarregar (cinemático)'], ['Space', 'Pular'], ['Shift', 'Correr / Esquivar'], ['2 / X', 'Guardar/sacar escopeta'], ['P', 'Opções']].map(([k, v]) => (
-              <div key={k} className="flex items-center gap-2"><span className={keyCls}>{k}</span><span className="tracking-wide">{v}</span></div>
-            ))}
-          </div>
-          {/* minimap + objective */}
-          <div className="pointer-events-none absolute right-10 top-8 flex flex-col items-end gap-4">
+
+          {/* subtle hint bottom-center / top-right compact radar */}
+          <div className="pointer-events-none absolute right-7 top-6 flex flex-col items-end gap-2">
             <Minimap s={s} />
-            <div className="w-72 border-b border-stone-600/50 pb-1 text-right">
-              <div className="text-sm uppercase tracking-[0.18em] text-stone-200">Campo de Testes</div>
-              <div className="mt-1 text-xs text-stone-300"><span className="mr-2 text-amber-500">◆</span>Soldado Impiedoso — Modo Solo</div>
-            </div>
+            <div className="text-[10px] uppercase tracking-[0.22em] text-stone-500">[P] Opções</div>
           </div>
           {/* tactical shotgun reticle */}
           <div className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
@@ -196,23 +206,33 @@ export default function App() {
               <circle cx={0} cy={0} r={s.aimK > 0.5 ? 2.4 : 2.0} fill={s.aimK > 0.4 ? '#ffb84d' : sightCol} />
             </svg>
           </div>
-          {/* hotbar */}
-          <div className="pointer-events-none absolute bottom-8 left-8 flex items-end gap-2">
-            {[{ n: 'Escopeta', i: '🔫', on: s.gunOut, c: String(s.ammo) }, { n: 'Frasco', i: '⚗', on: false, c: '3' }].map((w, i) => (
-              <div key={i} className={`relative flex h-20 w-20 items-center justify-center border bg-black/60 text-3xl ${w.on ? 'border-amber-500/80' : 'border-stone-600/60 opacity-70'}`} style={{ boxShadow: w.on ? '0 0 12px rgba(255,170,50,.3)' : 'none' }}>
-                <span className="opacity-90">{w.i}</span><span className="absolute bottom-0.5 right-1.5 text-sm text-stone-100">{w.c}</span>
+          {/* tactical minimal hotbar (clean vector silhouettes, zero cartoon icons!) */}
+          <div className="pointer-events-none absolute bottom-6 left-7 flex items-end gap-2">
+            <div className={`relative flex h-12 w-24 flex-col justify-between border px-2.5 py-1.5 backdrop-blur-xs ${s.gunOut ? 'border-amber-500/60 bg-zinc-950/80' : 'border-white/10 bg-zinc-950/60 opacity-65'}`}>
+              <div className="flex items-center justify-between text-[9px] font-semibold tracking-widest text-stone-400">
+                <span>01</span>
+                <span className="text-stone-300">{s.gunOut ? 'ATIVA' : 'COLDRE'}</span>
               </div>
-            ))}
+              <div className="flex items-center justify-center"><ShotgunIcon active={s.gunOut} /></div>
+              {s.gunOut && <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-amber-600/80" />}
+            </div>
+            <div className="relative flex h-12 w-14 flex-col justify-between border border-white/10 bg-zinc-950/60 px-2 py-1.5 opacity-60 backdrop-blur-xs">
+              <div className="flex items-center justify-between text-[9px] font-semibold tracking-widest text-stone-500">
+                <span>02</span><span>3</span>
+              </div>
+              <div className="flex items-center justify-center"><StimIcon active={false} /></div>
+            </div>
           </div>
-          {/* ammo */}
-          <div className="pointer-events-none absolute bottom-8 right-10 flex items-center gap-4 border border-stone-600/50 bg-black/55 px-5 py-3">
-            <div className="flex gap-1">{Array.from({ length: 8 }).map((_, i) => <div key={i} className="h-7 w-2 rounded-sm" style={{ background: i < s.ammo ? 'linear-gradient(#e9b24b,#a8501a)' : '#2a2522' }} />)}</div>
-            <div className="text-4xl tabular-nums tracking-wide text-stone-100">{s.ammo}<span className="ml-1 text-xl text-stone-400">/ {s.reserve}</span></div>
+
+          {/* clean minimal ammo readout */}
+          <div className="pointer-events-none absolute bottom-6 right-7 flex items-center gap-3 border border-white/10 bg-zinc-950/70 px-3.5 py-2 backdrop-blur-xs">
+            <div className="flex gap-1">{Array.from({ length: 8 }).map((_, i) => <div key={i} className="h-4 w-1" style={{ background: i < s.ammo ? '#c58c42' : 'rgba(255,255,255,0.1)' }} />)}</div>
+            <div className="text-lg font-medium tabular-nums tracking-wider text-stone-200">{s.ammo}<span className="ml-1 text-xs text-stone-500">/ {s.reserve}</span></div>
           </div>
-          {s.attack && <div className="pointer-events-none absolute bottom-40 left-1/2 -translate-x-1/2 text-sm uppercase tracking-[0.3em] text-amber-300/80">{s.attack}</div>}
-          {s.msg && <div className="pointer-events-none absolute left-1/2 top-24 -translate-x-1/2 text-lg uppercase tracking-[0.25em] text-amber-200/90" style={{ textShadow: '0 0 12px rgba(255,150,40,.5)' }}>{s.msg}</div>}
-          {s.dead && <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/55 text-6xl uppercase tracking-[0.4em] text-red-700" style={{ textShadow: '0 0 30px rgba(180,0,0,.7)' }}>Você Morreu</div>}
-          <div className="pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 text-[10px] tracking-widest text-stone-500">{s.fps} FPS · {(s.tris / 1000).toFixed(0)}K tris · {s.drawCalls} draw calls · LOD{s.lod} · {s.qualityLabel} ({s.renderPct}%)</div>
+          {s.attack && <div className="pointer-events-none absolute bottom-32 left-1/2 -translate-x-1/2 text-xs uppercase tracking-[0.28em] text-amber-300/75">{s.attack}</div>}
+          {s.msg && <div className="pointer-events-none absolute left-1/2 top-20 -translate-x-1/2 text-sm uppercase tracking-[0.22em] text-stone-200/90">{s.msg}</div>}
+          {s.dead && <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/60 text-4xl font-light uppercase tracking-[0.45em] text-red-700">Você Morreu</div>}
+          <div className="pointer-events-none absolute bottom-1.5 left-1/2 -translate-x-1/2 text-[9px] tracking-widest text-stone-600 opacity-60">{s.fps} FPS · {s.qualityLabel}</div>
         </>
       )}
 
