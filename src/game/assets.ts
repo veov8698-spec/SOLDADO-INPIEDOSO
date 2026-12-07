@@ -204,60 +204,25 @@ const done = new WeakSet<any>();
 export function tuneArmor(m: THREE.MeshStandardMaterial, maxAniso = 16) {
   if (done.has(m)) return; done.add(m);
   for (const t of [m.map, m.normalMap, m.metalnessMap, m.roughnessMap]) if (t) { t.anisotropy = maxAniso; t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.needsUpdate = true; }
-  // Subtle brushed-steel metallic reflection while keeping worn dark gothic iron look
-  m.envMapIntensity = 1.48;
+  // Restore clean original bronze-steel armor material (no fwidth/grime/dent surface artifacts!)
+  m.envMapIntensity = 1.45;
   m.roughness = 0.86;
   m.metalness = 1.0;
   m.normalScale.set(1.15, 1.15);
   m.onBeforeCompile = (sh) => {
-    sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', `#include <common>
-        varying vec3 vArmP; varying vec3 vArmN;`)
-      .replace('#include <begin_vertex>', `#include <begin_vertex>
-        vArmP = position; vArmN = objectNormal;`);
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', `#include <common>
-        varying vec3 vArmP; varying vec3 vArmN;
-        float aGrime = 0.0, aEdge = 0.0, aSc = 0.0, aDent = 0.0, aNB = 0.5, aCloth = 0.0; vec3 aDc0 = vec3(0.0);
-        float ah31(vec3 p){ p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
-        float avn(vec3 x){ vec3 i = floor(x); vec3 f = fract(x); f = f * f * (3.0 - 2.0 * f);
-          return mix(mix(mix(ah31(i), ah31(i + vec3(1,0,0)), f.x), mix(ah31(i + vec3(0,1,0)), ah31(i + vec3(1,1,0)), f.x), f.y),
-                     mix(mix(ah31(i + vec3(0,0,1)), ah31(i + vec3(1,0,1)), f.x), mix(ah31(i + vec3(0,1,1)), ah31(i + vec3(1,1,1)), f.x), f.y), f.z); }
-        float afbm(vec3 p){ return avn(p) * 0.5 + avn(p * 2.03) * 0.25 + avn(p * 4.1) * 0.125; }`)
-      .replace('#include <color_fragment>', `#include <color_fragment>
-        {
-          // ---- industrial wear: procedural grime, scratches, impact dents & edge wear (object space, never swims) ----
-          aDc0 = diffuseColor.rgb;
-          vec3 ap = vArmP * 100.0;                       // ~model units; +Z = up for the soldier mesh
-          aCloth = smoothstep(0.18, 0.45, diffuseColor.r - max(diffuseColor.g, diffuseColor.b));
-          aNB = afbm(ap * 9.0); float nF = afbm(ap * 38.0);
-          float low = smoothstep(0.62, 0.04, ap.z);       // dirt climbs from the boots
-          float up = smoothstep(0.1, 0.9, normalize(vArmN).z);   // dust settles on upward facing plates
-          aGrime = clamp(low * 0.75 + smoothstep(0.5, 0.82, aNB) * 0.42 + up * 0.12, 0.0, 1.0);
-          aSc = smoothstep(0.80, 0.97, avn(vec3(ap.x * 90.0, ap.y * 6.0, ap.z * 9.0))) + smoothstep(0.82, 0.97, avn(vec3(ap.x * 7.0, ap.y * 80.0, ap.z * 12.0)));
-          aSc = clamp(aSc, 0.0, 1.0);
-          aDent = smoothstep(0.90, 0.985, avn(ap * 24.0)) * smoothstep(0.35, 0.65, aNB);
-          float curv = length(fwidth(normalize(vArmN))) / (length(fwidth(ap)) + 1e-5);
-          aEdge = smoothstep(16.0, 52.0, curv) * smoothstep(0.30, 0.7, nF + 0.15);
-          float w = 1.0 - aCloth;
-          vec3 grimeCol = vec3(0.32, 0.30, 0.29);
-          diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * grimeCol * 2.5, aGrime * (0.14 + 0.20 * nF) * w);
-          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.62, 0.60, 0.58), aEdge * 0.42 * w * (1.0 - aGrime * 0.4));
-          diffuseColor.rgb += vec3(0.05) * aSc * w;
-          diffuseColor.rgb *= 1.0 - 0.08 * aDent * w;
-        }`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-        // Metallic plates: clean brushed steel with subtle wear (no heavy black blotches)
-        roughnessFactor = mix(clamp(roughnessFactor * 0.78, 0.22, 0.92), clamp(roughnessFactor * 1.08, 0.65, 1.0), aCloth);
-        roughnessFactor = mix(clamp(roughnessFactor + (aNB - 0.5) * 0.18 + aGrime * 0.14 - aEdge * 0.22 - aSc * 0.16, 0.22, 0.96), roughnessFactor, aCloth);`)
+        // Give metallic armor plates a subtle brushed-steel sheen while leaving crimson cloth matte
+        float isCloth = smoothstep(0.18, 0.45, diffuseColor.r - max(diffuseColor.g, diffuseColor.b));
+        roughnessFactor = mix(clamp(roughnessFactor * 0.80, 0.24, 0.92), clamp(roughnessFactor * 1.08, 0.65, 1.0), isCloth);`)
       .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>
-        metalnessFactor = mix(clamp(metalnessFactor * 1.15 + 0.14, 0.0, 0.95), metalnessFactor * 0.2, aCloth);
-        metalnessFactor = mix(clamp(metalnessFactor - aGrime * 0.22 * (1.0 - aEdge), 0.0, 1.0), metalnessFactor, aCloth);`)
+        float isClothM = smoothstep(0.18, 0.45, diffuseColor.r - max(diffuseColor.g, diffuseColor.b));
+        metalnessFactor = mix(clamp(metalnessFactor * 1.12 + 0.12, 0.0, 0.94), metalnessFactor * 0.2, isClothM);`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-        { vec3 dc = aDc0; float warm = smoothstep(0.5, 0.85, dc.r) * smoothstep(0.22, 0.5, dc.g) * (1.0 - smoothstep(0.18, 0.5, dc.b));
+        { vec3 dc = diffuseColor.rgb; float warm = smoothstep(0.5, 0.85, dc.r) * smoothstep(0.22, 0.5, dc.g) * (1.0 - smoothstep(0.18, 0.5, dc.b));
           totalEmissiveRadiance += vec3(1.0, 0.55, 0.12) * warm * 7.0; }`);
   };
-  m.customProgramCacheKey = () => 'armor-worn-v2';
+  m.customProgramCacheKey = () => 'armor-amber-steel';
 }
 
 export function enemyMaterial(base: THREE.MeshStandardMaterial) {

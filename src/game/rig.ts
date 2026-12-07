@@ -818,14 +818,13 @@ export class Character {
       const cIdlePitch = -breath * 0.026 * idleW;
       const cIdleYaw = shift * 0.025 * idleW;
 
+      // Clean Mixamo grounded gait with subtle heavy torso weight (no ThighL/R twist artifacts!)
       const mc = this.mech;
-      this.d('Hips', extraLean * 0.35 + mc.pitch * 0.30, p.hipsYaw + hIdleYaw + mc.yaw * 0.55, S.roll * 0.3 + hIdleRoll + mc.roll);
-      // torso counter-rotates against the pelvis (distributes weight through the heavy cuirass)
-      this.d('Spine', extraLean * 0.3 + (p.chestPitch + cIdlePitch) * 0.38 + S.pitch * 0.32 + mc.pitch * 0.35, (p.chestYaw + cIdleYaw + aimStrafeCY) * 0.44 - mc.yaw * 0.40, S.roll * 0.3 + cRoll * 0.45 - mc.roll * 0.55);
-      this.d('Chest', extraLean * 0.35 + (p.chestPitch + cIdlePitch) * 0.62 + S.pitch * 0.48 + mc.pitch * 0.40, (p.chestYaw + cIdleYaw + aimStrafeCY) * 0.56 - mc.yaw * 0.34, S.roll * 0.4 + cRoll * 0.55 - mc.roll * 0.35);
-      if (gw > 0.02) { // heavy leg-load: thighs rotate slightly outward & feet stay planted
-        this.d('ThighL', -mc.pitch * 0.18, -mc.yaw * 0.33, -mc.roll * 0.6); this.d('ThighR', -mc.pitch * 0.18, -mc.yaw * 0.33, -mc.roll * 0.6);
+      if (Math.abs(extraLean) > 1e-4 || Math.abs(p.hipsYaw + hIdleYaw + mc.yaw * 0.3) > 1e-4 || Math.abs(hIdleRoll) > 1e-4) {
+        this.d('Hips', extraLean * 0.35 + mc.pitch * 0.20, p.hipsYaw + hIdleYaw + mc.yaw * 0.30, S.roll * 0.3 + hIdleRoll + mc.roll * 0.5);
       }
+      this.d('Spine', extraLean * 0.3 + (p.chestPitch + cIdlePitch) * 0.38 + S.pitch * 0.32 + mc.pitch * 0.25, (p.chestYaw + cIdleYaw + aimStrafeCY) * 0.44 - mc.yaw * 0.22, S.roll * 0.3 + cRoll * 0.45 - mc.roll * 0.35);
+      this.d('Chest', extraLean * 0.35 + (p.chestPitch + cIdlePitch) * 0.62 + S.pitch * 0.48 + mc.pitch * 0.28, (p.chestYaw + cIdleYaw + aimStrafeCY) * 0.56 - mc.yaw * 0.20, S.roll * 0.4 + cRoll * 0.55 - mc.roll * 0.22);
       const tot = extraLean + p.chestPitch + cIdlePitch + S.pitch;
       const hYaw = (p.headYaw ?? 0) + scan * 0.14 * idleW + S.hy * (p.aiming ? 0.06 : 0.35);
       const hPitch = (p.headPitch ?? 0) - tot * 0.35 + breath * 0.022 * idleW;
