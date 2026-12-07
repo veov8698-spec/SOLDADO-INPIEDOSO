@@ -244,21 +244,20 @@ export class FX {
       this.smoke.spawn(spawnP, v, sz, 1.15 + Math.random() * 0.70, 0xdad5cb, alpha, 0.24 + Math.random() * 0.10, 1.4, -0.16);
     }
   }
-  /** Warm eerie vapor/breath billowing slowly out of the creature's gaping wet jaws */
-  creatureBreath(mouthPos: THREE.Vector3, mouthFwd: THREE.Vector3, time: number, dt: number, prox: number) {
-    const exhale = Math.pow(Math.max(0, -Math.cos(time * 1.45)), 1.4);
+  /** Warm eerie vapor/breath billowing slowly out of the giant creature's opening jaws */
+  creatureBreath(mouthPos: THREE.Vector3, mouthFwd: THREE.Vector3, time: number, dt: number, intensity: number) {
+    const k = Math.max(0, Math.min(1.5, intensity));
     const windAng = Math.sin(time * 0.27) * 0.65 + 0.55;
-    const windX = Math.sin(windAng) * 0.20, windZ = Math.cos(windAng) * 0.20;
-    this.creatureBreathAcc += dt * (4.0 + exhale * (14.0 + prox * 6.0));
+    const windX = Math.sin(windAng) * 0.24, windZ = Math.cos(windAng) * 0.24;
+    this.creatureBreathAcc += dt * (4.0 + k * 20.0);
     while (this.creatureBreathAcc >= 1) {
       this.creatureBreathAcc -= 1;
-      const spawnP = mouthPos.clone().add(new THREE.Vector3(this.r(0.14), this.r(0.08), this.r(0.12)));
-      const v = mouthFwd.clone().multiplyScalar(0.32 + exhale * 0.72)
-        .add(new THREE.Vector3(windX + this.r(0.24), 0.16 + exhale * 0.18 + Math.random() * 0.14, windZ + this.r(0.24)));
-      const sz = 0.085 + Math.random() * 0.06 + exhale * 0.05;
-      const alpha = 0.055 + exhale * (0.095 + prox * 0.03);
-      // Warm sickly pale-ivory/ash breath mist
-      this.smoke.spawn(spawnP, v, sz, 1.55 + Math.random() * 0.95, 0xd4d2c4, alpha, 0.48 + exhale * 0.26, 1.45, -0.15);
+      const spawnP = mouthPos.clone().add(new THREE.Vector3(this.r(0.32), this.r(0.14), this.r(0.22)));
+      const v = mouthFwd.clone().multiplyScalar(0.55 + k * 1.15)
+        .add(new THREE.Vector3(windX + this.r(0.35), 0.20 + k * 0.26 + Math.random() * 0.18, windZ + this.r(0.35)));
+      const sz = 0.14 + Math.random() * 0.10 + k * 0.09;
+      const alpha = 0.055 + k * 0.085;
+      this.smoke.spawn(spawnP, v, sz, 1.85 + Math.random() * 1.15, 0xcac8bc, alpha, 0.78 + k * 0.42, 1.45, -0.16);
     }
   }
   smokeLinger(p: THREE.Vector3, d: THREE.Vector3) {

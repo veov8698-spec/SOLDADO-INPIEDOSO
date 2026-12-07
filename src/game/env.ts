@@ -42,65 +42,67 @@ export class Studio {
   constructor(public scene: THREE.Scene, renderer: THREE.WebGLRenderer, shadowSize = 2048) {
     this.shadowSize = shadowSize;
     const maxAniso = Math.min(16, renderer.capabilities.getMaxAnisotropy());
-    scene.background = new THREE.Color(0x07080a);
-    scene.fog = new THREE.FogExp2(0x0a0b0d, 0.0125);
+    scene.background = new THREE.Color(0x050609);
+    // Subtle dark atmospheric horror mist looming softly across the arena
+    scene.fog = new THREE.FogExp2(0x090b0f, 0.0245);
     const H = ROOM.half, HH = ROOM.height;
-    const map = checker(118, 74, false, maxAniso), bump = checker(150, 110, true, maxAniso);
-    const mk = (rx: number, ry: number, rough = 0.62, metal = 0.25) => {
+    // Darker moody industrial concrete tiles (reduces bright glare & highlights dark atmosphere!)
+    const map = checker(66, 44, false, maxAniso), bump = checker(145, 108, true, maxAniso);
+    const mk = (rx: number, ry: number, rough = 0.72, metal = 0.18) => {
       const m = map.clone(); m.repeat.set(rx, ry); m.needsUpdate = true;
       const b = bump.clone(); b.repeat.set(rx, ry); b.needsUpdate = true;
-      return new THREE.MeshStandardMaterial({ map: m, bumpMap: b, bumpScale: 1.4, roughness: rough, metalness: metal, envMapIntensity: 0.3 });
+      return new THREE.MeshStandardMaterial({ map: m, bumpMap: b, bumpScale: 1.35, roughness: rough, metalness: metal, envMapIntensity: 0.22 });
     };
     // floor 60x60 -> 4m tiles
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(H * 2, H * 2), mk(H / 2, H / 2, 0.5, 0.3));
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(H * 2, H * 2), mk(H / 2, H / 2, 0.64, 0.22));
     floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; this.group.add(floor);
     // walls
-    const wallMat = mk(H / 2, HH / 4, 0.72, 0.15);
+    const wallMat = mk(H / 2, HH / 4, 0.80, 0.12);
     const wall = (x: number, z: number, ry: number) => {
       const w = new THREE.Mesh(new THREE.PlaneGeometry(H * 2, HH), wallMat);
       w.position.set(x, HH / 2, z); w.rotation.y = ry; w.receiveShadow = true; this.group.add(w);
     };
     wall(0, -H, 0); wall(0, H, Math.PI); wall(-H, 0, Math.PI / 2); wall(H, 0, -Math.PI / 2);
-    const ceil = new THREE.Mesh(new THREE.PlaneGeometry(H * 2, H * 2), new THREE.MeshStandardMaterial({ color: 0x2a2c2f, roughness: 0.9, metalness: 0.3 }));
+    const ceil = new THREE.Mesh(new THREE.PlaneGeometry(H * 2, H * 2), new THREE.MeshStandardMaterial({ color: 0x16181c, roughness: 0.92, metalness: 0.25 }));
     ceil.rotation.x = Math.PI / 2; ceil.position.y = HH; this.group.add(ceil);
     // ceiling beams (industrial feel)
-    const beamMat = new THREE.MeshStandardMaterial({ color: 0x1b1c1e, roughness: 0.8, metalness: 0.5 });
+    const beamMat = new THREE.MeshStandardMaterial({ color: 0x111215, roughness: 0.85, metalness: 0.4 });
     for (let i = -3; i <= 3; i++) {
       const b = new THREE.Mesh(new THREE.BoxGeometry(H * 2, 0.8, 0.6), beamMat); b.position.set(0, HH - 0.4, i * 9); this.group.add(b);
     }
-    // collision test blocks (neutral gray)
-    const blockMat = new THREE.MeshStandardMaterial({ map: map.clone(), color: 0x9a9a9a, roughness: 0.7, metalness: 0.2, bumpMap: bump.clone(), bumpScale: 1 });
+    // collision test blocks (dark concrete)
+    const blockMat = new THREE.MeshStandardMaterial({ map: map.clone(), color: 0x62656b, roughness: 0.78, metalness: 0.16, bumpMap: bump.clone(), bumpScale: 1 });
     for (const o of OBSTACLES) {
       const m = new THREE.Mesh(new THREE.BoxGeometry(o.hx * 2, o.h, o.hz * 2), blockMat);
       m.position.set(o.x, o.h / 2, o.z); m.castShadow = true; m.receiveShadow = true; this.group.add(m); this.colliders.push(m);
     }
     scene.add(this.group);
 
-    // ---- lights: low key, strong directional, cool rim, tiny ambient ----
-    this.hemi = new THREE.HemisphereLight(0x59616b, 0x151516, 0.16); scene.add(this.hemi);
-    this.key = new THREE.SpotLight(0xffe2c4, 680, 60, 0.44, 0.7, 1.6);
+    // ---- lights: moody dark horror lighting with SOFTER, less harsh shadows ----
+    this.hemi = new THREE.HemisphereLight(0x465266, 0x16181e, 0.36); scene.add(this.hemi);
+    this.key = new THREE.SpotLight(0xdccbb8, 340, 62, 0.68, 0.95, 1.5);
     this.key.castShadow = true; this.key.shadow.mapSize.set(shadowSize, shadowSize);
-    this.key.shadow.bias = -0.00025; this.key.shadow.normalBias = 0.03; this.key.shadow.camera.near = 6; this.key.shadow.camera.far = 50;
-    this.key.shadow.radius = 3;
+    this.key.shadow.bias = -0.0003; this.key.shadow.normalBias = 0.035; this.key.shadow.camera.near = 6; this.key.shadow.camera.far = 52;
+    this.key.shadow.radius = 6;
     scene.add(this.key, this.key.target);
-    this.rim = new THREE.SpotLight(0x7f9bc8, 190, 40, 0.7, 0.8, 1.6); scene.add(this.rim, this.rim.target);
-    this.fill = new THREE.DirectionalLight(0x8a7a6a, 0.05); this.fill.position.set(-5, 3, 6); scene.add(this.fill);
-    this.kick = new THREE.PointLight(0xff7a2a, 1.2, 9, 2); scene.add(this.kick); // warm bounce from the amber lights
+    this.rim = new THREE.SpotLight(0x6c86b5, 130, 44, 0.82, 0.92, 1.5); scene.add(this.rim, this.rim.target);
+    this.fill = new THREE.DirectionalLight(0x6e788a, 0.22); this.fill.position.set(-5, 4, 6); scene.add(this.fill);
+    this.kick = new THREE.PointLight(0xd96b2c, 0.85, 10, 2); scene.add(this.kick); // subtle warm ember bounce
 
-    // ---- environment map: dark studio with crisp metallic rim softboxes (subtle steel armor reflections) ----
-    const envScene = new THREE.Scene(); envScene.background = new THREE.Color(0x07080a);
+    // ---- environment map: dark moody horror studio (keeps crisp armor steel glints without washing out creature!) ----
+    const envScene = new THREE.Scene(); envScene.background = new THREE.Color(0x050608);
     const box = (w: number, h: number, d: number, x: number, y: number, z: number, c: number, i: number) => {
       const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshBasicMaterial({ color: new THREE.Color(c).multiplyScalar(i) })); m.position.set(x, y, z); envScene.add(m);
     };
-    box(16, 0.4, 7, 0, 9.5, 2, 0xfff0dd, 13);        // warm overhead key strip
-    box(0.4, 7, 16, -10, 4.5, 0, 0x9ec0ff, 5.2);     // cool left steel rim softbox
-    box(0.4, 4.5, 11, 10, 3.8, -3, 0xffb170, 4.2);   // warm right bronze bounce strip
-    box(12, 3.5, 0.4, 0, 3.5, -10, 0xc8d2e0, 2.4);   // back metallic rim highlight
-    box(10, 2.5, 0.4, 0, 4.5, 10, 0xe8e0d6, 2.2);    // subtle front visor/breastplate catchlight
-    box(30, 0.3, 30, 0, -0.2, 0, 0x1a1c20, 1);
+    box(16, 0.4, 7, 0, 9.5, 2, 0xd8cdb8, 5.5);       // moody overhead dim key strip
+    box(0.4, 7, 16, -10, 4.5, 0, 0x7a9ad0, 3.0);     // cold steel blue left rim
+    box(0.4, 4.5, 11, 10, 3.8, -3, 0xb87a4e, 2.2);   // dim warm bronze bounce
+    box(12, 3.5, 0.4, 0, 3.5, -10, 0x9aa6b8, 1.5);   // soft back rim
+    box(10, 2.5, 0.4, 0, 4.5, 10, 0xa8a49c, 1.3);    // faint front catchlight
+    box(30, 0.3, 30, 0, -0.2, 0, 0x101216, 0.8);
     const pm = new THREE.PMREMGenerator(renderer);
-    this.envRT = pm.fromScene(envScene, 0.03);
-    scene.environment = this.envRT.texture; scene.environmentIntensity = 0.62; pm.dispose();
+    this.envRT = pm.fromScene(envScene, 0.04);
+    scene.environment = this.envRT.texture; scene.environmentIntensity = 0.36; pm.dispose();
     envScene.traverse((o: any) => { o.geometry?.dispose?.(); o.material?.dispose?.(); });
 
     // ---- atmosphere: light shaft cones + drifting dust ----

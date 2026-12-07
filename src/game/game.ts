@@ -42,7 +42,7 @@ export const hud = {
 export class Game {
   renderer: THREE.WebGLRenderer; scene = new THREE.Scene(); camera: THREE.PerspectiveCamera;
   studio!: Studio; fx!: FX; post!: Post; input: Input; player!: Player; enemies: Enemy[] = []; creature: Creature | null = null; assets!: Assets; ctx!: Ctx;
-  camYaw = 0; camPitch = 0.11; camDist = 2.45; pivot = new V3(0, 1.84, -9); camPos = new V3(); aimK = 0; sprintK = 0; dodgeK = 0; fovCur = 62; shotFov = 0;
+  camYaw = 0; camPitch = 0.11; camDist = 2.45; pivot = new V3(0, 1.84, -9); camPos = new V3(); aimK = 0; sprintK = 0; dodgeK = 0; fovCur = 54; shotFov = 0;
   hitStopT = 0; shakeAmt = 0; walkShake = 0; kickV = 0; kick = 0; bump = 0; bumpV = 0; lastSteps = 0; lastYaw = 0; lastPitch = 0; hasLastCam = false; landK = 0;
   blast = 0; blastT = 0; blastWorld = new V3();
   active = false; last = 0; time = 0; running = false; fpsAcc = 0; fpsN = 0;
@@ -61,8 +61,8 @@ export class Game {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
     this.renderer.info.autoReset = false;
     this.renderer.shadowMap.enabled = true; this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping; this.renderer.toneMappingExposure = 0.9;
-    this.camera = new THREE.PerspectiveCamera(62, 1, 0.08, 140);
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping; this.renderer.toneMappingExposure = 0.78;
+    this.camera = new THREE.PerspectiveCamera(54, 1, 0.08, 140);
     this.input = new Input(canvas);
     this.scene.add(this.camera); (window as any).__S = SETTINGS;
 
@@ -127,7 +127,7 @@ export class Game {
     this.scene.add(this.player.ch.holder);
     this.enemies.length = 0;
     if (this.assets.creature) {
-      this.creature = new Creature(this.assets, new V3(0, 0, 5.5), Math.PI);
+      this.creature = new Creature(this.assets, new V3(0, 0, 8.2), Math.PI);
       this.ctx.creature = this.creature;
       this.scene.add(this.creature.holder);
     }
@@ -371,8 +371,8 @@ export class Game {
     cam.rotateZ(roll * SETTINGS.shake);
     cam.rotateX(this.noise(t * 1.5, 5) * 0.008 * sh);
 
-    // Cinematic FOV push-in when aiming + sharp FOV kickback punch on shotgun blast
-    const fovT = lerp(62, 47, this.aimK) + this.shotFov + 10 * this.sprintK * SETTINGS.fovEffect + this.dodgeK * 6 * SETTINGS.fovEffect - this.landK * 3;
+    // Cinematic dark horror FOV (54° tight atmospheric lens -> 42° aim push-in + sharp shotgun kickback!)
+    const fovT = lerp(54, 42, this.aimK) + this.shotFov + 9 * this.sprintK * SETTINGS.fovEffect + this.dodgeK * 5 * SETTINGS.fovEffect - this.landK * 3;
     this.fovCur = damp(this.fovCur, fovT, 9, dt); cam.fov = this.fovCur; cam.updateProjectionMatrix();
 
     // Post-FX: ghost-free centered motion blur + foreground DOF on aim + shotgun blast shockwave distortion!

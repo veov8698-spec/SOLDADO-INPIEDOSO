@@ -1,43 +1,32 @@
 {
+  "scale": 6.2,
   "bboxMin": [
-    -1.342,
-    0.004,
-    -1.894
+    -2.344,
+    0,
+    -3.308
   ],
   "bboxMax": [
-    1.342,
-    2.234,
-    1.855
+    2.344,
+    3.899,
+    3.24
   ],
   "mouthLocal": [
     0,
-    1.12,
-    1.72
-  ],
-  "chestLocal": [
-    0,
-    1.18,
-    0.78
+    1.92,
+    2.95
   ],
   "bones": [
     "Root",
     "Spine",
     "Chest",
-    "Neck",
-    "Head",
-    "Jaw",
-    "ArmFrontL",
-    "ForeFrontL",
-    "ArmFrontR",
-    "ForeFrontR",
-    "ArmSideL",
-    "ArmSideR",
+    "UpperJaw",
+    "HornArmL",
+    "HornArmR",
     "TentBaseL",
     "TentTipL",
     "TentBaseR",
     "TentTipR",
     "TentMid",
-    "TentMidTip",
-    "Hind"
+    "TentMidTip"
   ]
 }

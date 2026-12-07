@@ -115,26 +115,26 @@ export async function loadAssets(onProgress: (p: number, label: string) => void,
   return { soldier, weapons, smeta, wmeta, locomotion, creature, cmeta };
 }
 
-/** Upgrade creature flesh material with wet slimy mucus clearcoat, dripping specular sheen & organic sub-dermal crawling skin motion! */
+/** Sinister matte-damp horror flesh: low gloss (never plastic!), dark crevice shadowing, subtle wet streaks & ribcage breathing motion */
 export function tuneCreature(src: THREE.MeshStandardMaterial, maxAniso = 16): THREE.MeshPhysicalMaterial {
   for (const t of [src.map, src.normalMap, src.metalnessMap, src.roughnessMap]) {
     if (t) { t.anisotropy = maxAniso; t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.needsUpdate = true; }
   }
   const m = new THREE.MeshPhysicalMaterial({
-    name: 'Creature_WetFlesh',
+    name: 'Creature_DarkWetFlesh',
     map: src.map,
     normalMap: src.normalMap,
-    normalScale: new THREE.Vector2(1.45, 1.45),
+    normalScale: new THREE.Vector2(1.55, 1.55),
     roughnessMap: src.roughnessMap,
     metalnessMap: src.metalnessMap,
-    color: new THREE.Color(0.92, 0.88, 0.86),
-    roughness: 0.42,
-    metalness: 0.08,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.085,
-    ior: 1.46,
-    reflectivity: 0.9,
-    envMapIntensity: 1.85,
+    color: new THREE.Color(0.68, 0.59, 0.57),
+    roughness: 0.74,
+    metalness: 0.04,
+    clearcoat: 0.24,
+    clearcoatRoughness: 0.38,
+    ior: 1.40,
+    reflectivity: 0.45,
+    envMapIntensity: 0.50,
   });
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uTime = creatureUniforms.uTime;
@@ -142,36 +142,44 @@ export function tuneCreature(src: THREE.MeshStandardMaterial, maxAniso = 16): TH
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', `#include <common>
         uniform float uTime; uniform float uProx;
-        varying vec3 vCreatLocal;`)
+        varying vec3 vCreatLocal; varying vec3 vCreatNrm;`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>
         vCreatLocal = position;
-        // Organic crawling sub-dermal peristalsis & wet muscle tremor (zeroed near grounded feet y < 0.22m!)
-        float moveMask = smoothstep(0.22, 0.72, position.y);
-        float w1 = sin(position.y * 8.5 - uTime * 2.4 + position.z * 5.2);
-        float w2 = sin(position.x * 11.0 + position.z * 9.0 + uTime * 3.8);
-        float pulse = sin(uTime * 1.45) * 0.5 + 0.5;
-        float crawl = (w1 * 0.65 + w2 * 0.35) * (0.0085 + 0.0045 * pulse + 0.004 * uProx) * moveMask;
+        vCreatNrm = normalize(objectNormal);
+        // Ultra-subtle organic sub-dermal breathing ONLY on upper muscular torso (strictly ZERO on jaw, teeth, chin, hands & grounded feet!)
+        float torsoMask = smoothstep(1.35, 1.95, position.y)
+          * smoothstep(-2.0, -0.9, position.z)
+          * (1.0 - smoothstep(1.15, 1.65, position.z))
+          * (1.0 - smoothstep(1.15, 1.65, abs(position.x)));
+        float w1 = sin(position.y * 4.5 - uTime * 2.1 + position.z * 3.0);
+        float w2 = sin(position.x * 6.0 + position.z * 4.8 + uTime * 3.2);
+        float crawl = (w1 * 0.65 + w2 * 0.35) * (0.0045 + 0.0025 * uProx) * torsoMask;
         transformed += objectNormal * crawl;`);
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
         uniform float uTime; uniform float uProx;
-        varying vec3 vCreatLocal;`)
+        varying vec3 vCreatLocal; varying vec3 vCreatNrm;`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        // Sinister deep cavity & underbelly horror darkening (gives grounded terrifying contrast!)
+        float underShade = mix(0.56, 1.0, smoothstep(-0.45, 0.65, vCreatNrm.y));
+        float lumC = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+        diffuseColor.rgb *= underShade * mix(0.76, 1.04, smoothstep(0.08, 0.52, lumC));`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-        // Glistening dripping mucus/slime film flowing slowly downward across the creature's wet skin!
-        float drip1 = sin(vCreatLocal.x * 18.0 + sin(vCreatLocal.y * 6.0 + uTime * 0.5) * 2.0) * 0.5 + 0.5;
-        float drip2 = sin(vCreatLocal.y * 14.0 + uTime * 1.35 + vCreatLocal.z * 9.0) * 0.5 + 0.5;
-        float wetStreak = smoothstep(0.22, 0.85, drip1 * 0.55 + drip2 * 0.45);
-        roughnessFactor = clamp(mix(roughnessFactor * 0.46, 0.09, wetStreak), 0.07, 0.48);`)
+        // Subtle damp organic mucus streaks (matte-damp flesh, never glossy plastic!)
+        float drip1 = sin(vCreatLocal.x * 9.5 + sin(vCreatLocal.y * 3.5 + uTime * 0.4) * 1.6) * 0.5 + 0.5;
+        float drip2 = sin(vCreatLocal.y * 7.5 + uTime * 1.05 + vCreatLocal.z * 5.0) * 0.5 + 0.5;
+        float wetStreak = smoothstep(0.42, 0.90, drip1 * 0.55 + drip2 * 0.45);
+        roughnessFactor = clamp(mix(max(roughnessFactor * 0.92, 0.62), 0.38, wetStreak), 0.36, 0.88);`)
       .replace('#include <clearcoat_roughness_fragment>', `#include <clearcoat_roughness_fragment>
-        float slimeGlint = sin(vCreatLocal.y * 16.0 + uTime * 1.65 + vCreatLocal.x * 12.0) * 0.5 + 0.5;
-        clearcoatRoughnessFactor = clamp(mix(0.05, 0.19, slimeGlint), 0.04, 0.22);`)
+        float slimeGlint = sin(vCreatLocal.y * 9.0 + uTime * 1.25 + vCreatLocal.x * 7.0) * 0.5 + 0.5;
+        clearcoatRoughnessFactor = clamp(mix(0.26, 0.52, slimeGlint), 0.24, 0.56);`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-        // Subtle eerie warm organic vein/gullet pulse deep in dark crevices (intensifies as player gets close)
-        float vPulse = 0.5 + 0.5 * sin(uTime * 2.1 + vCreatLocal.z * 4.5 - vCreatLocal.y * 3.0);
-        float fleshy = smoothstep(0.08, 0.35, diffuseColor.r - diffuseColor.b * 0.7);
-        totalEmissiveRadiance += vec3(0.38, 0.04, 0.02) * fleshy * (0.05 + 0.14 * vPulse) * (0.45 + 0.55 * uProx);`);
+        // Very faint dark-crimson biological pulse deep inside raw fleshy folds
+        float vPulse = 0.5 + 0.5 * sin(uTime * 1.8 + vCreatLocal.z * 2.4 - vCreatLocal.y * 1.8);
+        float fleshy = smoothstep(0.10, 0.34, diffuseColor.r - diffuseColor.b * 0.72);
+        totalEmissiveRadiance += vec3(0.18, 0.014, 0.01) * fleshy * (0.04 + 0.09 * vPulse) * (0.4 + 0.6 * uProx);`);
   };
-  m.customProgramCacheKey = () => 'creature-wet-slime-v1';
+  m.customProgramCacheKey = () => 'creature-dark-damp-v2';
   return m;
 }
 
