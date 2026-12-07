@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Assets, buildWeapon, loadAssets } from './assets';
 import { Enemy, Player, Ctx } from './actors';
+import { Creature } from './creature';
 import { applyQualityDefaults, clamp, damp, lerp, QUALITY_PRESETS, QualityPreset, SETTINGS } from './config';
 import { Studio } from './env';
 import { FX } from './fx';
@@ -40,7 +41,7 @@ export const hud = {
 
 export class Game {
   renderer: THREE.WebGLRenderer; scene = new THREE.Scene(); camera: THREE.PerspectiveCamera;
-  studio!: Studio; fx!: FX; post!: Post; input: Input; player!: Player; enemies: Enemy[] = []; assets!: Assets; ctx!: Ctx;
+  studio!: Studio; fx!: FX; post!: Post; input: Input; player!: Player; enemies: Enemy[] = []; creature: Creature | null = null; assets!: Assets; ctx!: Ctx;
   camYaw = 0; camPitch = 0.12; camDist = 3.6; pivot = new V3(0, 1.9, -9); camPos = new V3(); aimK = 0; sprintK = 0; dodgeK = 0; fovCur = 62; shotFov = 0;
   hitStopT = 0; shakeAmt = 0; walkShake = 0; kickV = 0; kick = 0; bump = 0; bumpV = 0; lastSteps = 0; lastYaw = 0; lastPitch = 0; hasLastCam = false; landK = 0;
   blast = 0; blastT = 0; blastWorld = new V3();
@@ -110,7 +111,7 @@ export class Game {
     this.fx = new FX(this.scene, shellProto);
     this.fx.onShellBounce = () => sfx.shell();
     this.ctx = {
-      fx: this.fx, input: this.input, camYaw: 0, aimPoint: this.aimPoint, enemies: this.enemies, player: null as any, time: 0,
+      fx: this.fx, input: this.input, camYaw: 0, aimPoint: this.aimPoint, enemies: this.enemies, creature: null, player: null as any, time: 0,
       hitStop: (t) => { this.hitStopT = Math.max(this.hitStopT, t); },
       shake: (a) => { this.shakeAmt = Math.min(2.8, this.shakeAmt + a * 0.65); },
       camKick: (p) => { this.kickV += p * 11; this.shotFov = Math.min(4.8, this.shotFov + Math.max(0, p) * 44); },
@@ -118,14 +119,18 @@ export class Game {
       msg: (s) => { hud.msg = s; hud.msgT = 2.4; },
     };
 
-    progress(0.80, 'Montando Soldado e Armamentos');
+    progress(0.80, 'Montando Soldado e Criatura');
     await yieldFrame();
     if (this.disposed) return;
 
     this.player = new Player(this.assets, () => this.ctx); this.ctx.player = this.player;
     this.scene.add(this.player.ch.holder);
-    // NPCs removidos conforme solicitado (modo solo de testes e inspeção 360°)
     this.enemies.length = 0;
+    if (this.assets.creature) {
+      this.creature = new Creature(this.assets, new V3(0, 0, 5.5), Math.PI);
+      this.ctx.creature = this.creature;
+      this.scene.add(this.creature.holder);
+    }
 
     progress(0.88, 'Configurando pós-processamento');
     await yieldFrame();
@@ -270,6 +275,14 @@ export class Game {
     // simulation
     P.update(dts, this.ctx);
     sfx.updateLocomotion(dts, Math.hypot(P.vel.x, P.vel.z), P.grounded, P.turnRate);
+    if (this.creature) {
+      this.creature.update(dts, this.time, P.pos, this.camera.position, this.fx, spec.lodBias * this.dynLodMul);
+      const toC = this.creature.pos.clone().sub(P.pos);
+      const cDist = Math.hypot(toC.x, toC.z);
+      const camRight = new V3(-Math.cos(this.camYaw), 0, Math.sin(this.camYaw));
+      const pan = cDist > 0.1 ? clamp(toC.setY(0).normalize().dot(camRight), -1, 1) : 0;
+      sfx.updateCreature(dts, cDist, pan);
+    }
     if (this.lodForce >= 0) { P.ch.setLOD(this.lodForce); }
     else P.ch.setLodByDistance(this.camera.position.distanceTo(P.pos.clone().setY(1.5)), spec.lodBias * this.dynLodMul);
     this.fx.update(dts); this.studio.update(dts, this.time, P.pos);
@@ -280,7 +293,9 @@ export class Game {
     hud.hp = P.hp; hud.stam = P.stam; hud.ammo = P.ammo; hud.reserve = P.reserve; hud.aiming = P.aiming; hud.sprinting = P.sprinting; hud.running = P.running;
     hud.yaw = this.camYaw; hud.locked = inp.locked; hud.soft = inp.softLook; hud.dead = P.dead; hud.hurt = P.hurtFlash; hud.kills = (P as any).kills || 0;
     hud.swordOut = false; hud.gunOut = P.gunTgt > 0; hud.attack = ''; hud.reloading = P.reloadT > 0; hud.reloadPct = P.reloadT > 0 ? clamp(1 - P.reloadT / 2.4, 0, 1) : 0; hud.recoil = P.recoil; hud.aimK = this.aimK; hud.lod = P.ch.lodIndex;
-    hud.enemies = this.enemies.map((e) => ({ x: e.pos.x - P.pos.x, z: e.pos.z - P.pos.z, alive: !e.dead }));
+    const markers = this.enemies.map((e) => ({ x: e.pos.x - P.pos.x, z: e.pos.z - P.pos.z, alive: !e.dead }));
+    if (this.creature) markers.push({ x: this.creature.pos.x - P.pos.x, z: this.creature.pos.z - P.pos.z, alive: true });
+    hud.enemies = markers;
     hud.msgT -= dt; if (hud.msgT <= 0) hud.msg = '';
     if (this.fpsN === 0) { hud.tris = this.renderer.info.render.triangles; hud.drawCalls = this.renderer.info.render.calls; }
     inp.endFrame();
@@ -390,6 +405,7 @@ export class Game {
     const rd = f3Base.clone(); let best = 70; const w = rayWorld(camPosStable, rd, 70); if (w) best = w.dist;
     let onT = false;
     for (const e of this.enemies) { if (e.dead) continue; for (const [c, r] of e.spheres()) { const tt = ray_sphere(camPosStable, rd, c, r); if (tt > 0 && tt < best) { best = tt; onT = true; } } }
+    if (this.creature) { for (const [c, r] of this.creature.spheres()) { const tt = ray_sphere(camPosStable, rd, c, r); if (tt > 0 && tt < best) { best = tt; onT = true; } } }
     this.aimPoint.copy(camPosStable).addScaledVector(rd, best); hud.onTarget = onT; void dts;
   }
 }

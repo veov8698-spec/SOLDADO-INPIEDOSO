@@ -8,12 +8,13 @@ import { collideCircle, rayWorld, ray_sphere } from './world';
 import { sfx } from './audio';
 import { FX } from './fx';
 import { Input } from './input';
+import { Creature } from './creature';
 
 const V3 = THREE.Vector3, Q4 = THREE.Quaternion;
 const RELOAD_DUR = 2.4;
 
 export interface Ctx {
-  fx: FX; input: Input; camYaw: number; aimPoint: THREE.Vector3; enemies: Enemy[]; player: Player; time: number;
+  fx: FX; input: Input; camYaw: number; aimPoint: THREE.Vector3; enemies: Enemy[]; creature: Creature | null; player: Player; time: number;
   hitStop: (t: number) => void; shake: (a: number) => void; camKick: (pitch: number) => void; blastFx: (muzzlePos: THREE.Vector3) => void; msg: (s: string) => void;
 }
 const angDiff = (a: number, b: number) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d; };
@@ -44,16 +45,17 @@ function setupGrips(ch: Character, wmeta: any) {
   ch.setupAttach('R', w0g, 0, holdWorldOff, new Q4().setFromEuler(GRIP.gun.euler));
 }
 
-// Sword mounted cleanly diagonally across the upper back (outside backplate, clear of cape!)
+// Sword mounted cleanly diagonally across the upper back (used by Enemy)
 const swordHolster = { o: new V3(0.14, 0.20, -0.145), q: aimQ(148, -56, 12) };
-const gunHolster = { o: new V3(-0.26, -0.28, -0.05), q: aimQ(-172, -64, 0) };
+// Shotgun stowed SIDEWAYS along lower-back waistline, tucked cleanly INSIDE the cape when running/holstered!
+const gunHolster = { o: new V3(-0.15, -0.27, -0.118), q: aimQ(88, -6, 92) };
 
 export class Player {
   ch: Character; shotgun: THREE.Group;
   pos = new V3(0, 0, -9); yaw = 0; vel = new V3(); vy = 0; grounded = true;
   hp = 100; stam = 100; ammo = 8; reserve = 40; dead = false; deadT = 0;
   time = 0; heldT = 0; exhausted = false; stamDelay = 0;
-  gunHold = 1; gunTgt = 1;
+  gunHold = 1; gunTgt = 1; manualHolster = false;
   aiming = false; raise = 0; fireT = 9; cooldown = 0; recoil = 0; fireQueued = false; reloadT = 0; events: { t: number; fn: () => void }[] = [];
   dodgeT = 0; dodgeDir = new V3(); iframes = 0; stagger = 0; landT = 0; lastVL = new V3(); accel = new V3(); turnRate = 0; lastTurnSign = 1;
   sprinting = false; running = false; moveInput = new THREE.Vector2(); stepEvents = 0; lastStepPower = 0; hurtFlash = 0;
@@ -66,7 +68,8 @@ export class Player {
     this.shotgun = buildWeapon(a, 'Shotgun');
     this.ch.model.add(this.shotgun); this.ch.weaponL = null; this.ch.weaponR = this.shotgun;
     setupGrips(this.ch, a.wmeta);
-    this.ch.setBodyGrip(new V3(0, 0.045, 0.17).multiplyScalar(SHOTGUN_SCALE));
+    // Higher up on the shotgun receiver/forend body with palm firmly turned for clean distortion-free reload grip!
+    this.ch.setBodyGrip(new V3(0, 0.032, 0.245).multiplyScalar(SHOTGUN_SCALE), 28, -14);
     const mz = a.wmeta.Shotgun.muzzle || [0, 0.08, a.wmeta.Shotgun.zmax];
     const fn = a.wmeta.Shotgun.forend || [0, 0.035, a.wmeta.Shotgun.zmax * 0.72];
     this.muzzleLocal = new V3(mz[0], mz[1] + 0.012, mz[2]).multiplyScalar(SHOTGUN_SCALE);
@@ -127,17 +130,26 @@ export class Player {
     ctx.fx.muzzleFlash(m, d); ctx.blastFx(m); sfx.shotgun(); ctx.shake(2.25); ctx.camKick(0.092);
     this.sched(0.55, () => { const p = this.shotgun.localToWorld(new V3(-0.025, 0.075, 0.14).multiplyScalar(SHOTGUN_SCALE)); const r = new V3(-1, 0.12, 0.08).transformDirection(this.shotgun.matrixWorld); ctx.fx.ejectShell(p, r, new V3(0, 1, 0)); sfx.equip(); });
     const up = new V3(0, 1, 0), right = new V3().crossVectors(d, up).normalize(), u2 = new V3().crossVectors(right, d).normalize();
+    let hitCreature = false;
     for (let i = 0; i < 9; i++) {
       const ang = Math.random() * Math.PI * 2, rad = Math.sqrt(Math.random()) * 0.055;
       const dir = d.clone().addScaledVector(right, Math.cos(ang) * rad).addScaledVector(u2, Math.sin(ang) * rad).normalize();
-      let bestT = 60, enemy: Enemy | null = null, hp = new V3();
+      let bestT = 60, enemy: Enemy | null = null, hitC = false, hp = new V3();
       const wh = rayWorld(m, dir, 60); if (wh) bestT = wh.dist;
       for (const e of ctx.enemies) { if (e.dead) continue; for (const [c, r] of e.spheres()) { const t = ray_sphere(m, dir, c, r); if (t > 0 && t < bestT) { bestT = t; enemy = e; } } }
+      if (ctx.creature) {
+        for (const [c, r] of ctx.creature.spheres()) {
+          const t = ray_sphere(m, dir, c, r);
+          if (t > 0 && t < bestT) { bestT = t; enemy = null; hitC = true; }
+        }
+      }
       hp.copy(m).addScaledVector(dir, bestT);
       ctx.fx.glow.spawn(m.clone().addScaledVector(dir, 1.5), dir.clone().multiplyScalar(120), 0.03, 0.09, 0xffd9a0, 1.5, 0, 0, 0);
-      if (enemy) { const fall = 1 - clamp((bestT - 8) / 24, 0, 0.7); enemy.hurt(11 * fall, dir, 1.2, false, ctx); ctx.fx.ichor(hp, dir.clone().negate().add(new V3(0, 0.3, 0)), 7, 0.7); }
+      if (hitC) { hitCreature = true; ctx.fx.ichor(hp, dir.clone().negate().add(new V3(0, 0.35, 0)), 8, 0.85); }
+      else if (enemy) { const fall = 1 - clamp((bestT - 8) / 24, 0, 0.7); enemy.hurt(11 * fall, dir, 1.2, false, ctx); ctx.fx.ichor(hp, dir.clone().negate().add(new V3(0, 0.3, 0)), 7, 0.7); }
       else if (wh) { ctx.fx.sparks(hp, wh.normal, 4, 0.6); ctx.fx.decal(hp, wh.normal, 0.2); if (i % 3 === 0) ctx.fx.dust(hp, 1, 0.3, 0.3); }
     }
+    if (hitCreature && ctx.creature) { ctx.creature.onHit(); sfx.creatureHit(); }
   }
 
   update(dt: number, ctx: Ctx) {
@@ -149,22 +161,24 @@ export class Player {
     const dir = new V3().addScaledVector(fwdC, f).addScaledVector(leftC, s); const moving = dir.lengthSq() > 0.01; if (moving) dir.normalize();
     this.moveInput.set(s, f);
 
-    // ----- equip / holster shotgun -----
-    if (inp.pressed('Digit2') || inp.pressed('KeyX')) this.gunTgt = this.gunTgt ? 0 : 1;
-    const gh0 = this.gunHold;
-    this.gunHold += clamp(this.gunTgt - this.gunHold, -dt * 2.1, dt * 2.1);
-    if ((gh0 === 1) !== (this.gunHold === 1) && (this.gunHold === 0 || gh0 === 0 || this.gunHold === 1 || gh0 === 1)) sfx.equip();
-
     // ----- stamina & mode -----
     const shiftHeld = inp.down('ShiftLeft') || inp.down('ShiftRight'); this.heldT = shiftHeld ? this.heldT + dt : 0;
     if (this.stam <= 0.5) this.exhausted = true; if (this.stam > 18) this.exhausted = false;
     const busy = this.dodgeT > 0 || this.stagger > 0 || this.dead;
     this.aiming = !this.dead && inp.mouse[2] && this.reloadT <= 0;
-    if (this.aiming && this.gunHold < 0.9) this.gunTgt = 1;
     this.running = shiftHeld && moving && !this.exhausted && !this.aiming && !busy && this.grounded;
     this.sprinting = this.running && this.heldT > 0.9 && f > 0;
     if (this.sprinting) { this.stam -= 9 * dt; this.stamDelay = 0.7; } else if (this.running) { this.stam -= 3 * dt; this.stamDelay = 0.7; }
     this.stamDelay -= dt; if (this.stamDelay <= 0) this.stam = Math.min(100, this.stam + (busy ? 10 : 22) * dt);
+
+    // ----- equip / holster shotgun (auto-stows sideways at lower back INSIDE cape while running/sprinting!) -----
+    if (inp.pressed('Digit2') || inp.pressed('KeyX')) this.manualHolster = !this.manualHolster;
+    if (this.aiming || inp.shootClick || inp.pressed('KeyR')) this.manualHolster = false;
+    const autoStow = (this.running || this.sprinting) && !this.aiming && this.fireT > 0.7 && !this.fireQueued && this.reloadT <= 0;
+    this.gunTgt = (this.manualHolster || autoStow) ? 0 : 1;
+    const gh0 = this.gunHold;
+    this.gunHold += clamp(this.gunTgt - this.gunHold, -dt * 2.8, dt * 2.8);
+    if ((gh0 === 1) !== (this.gunHold === 1) && (this.gunHold === 0 || gh0 === 0 || this.gunHold === 1 || gh0 === 1)) sfx.equip();
 
     // ----- dodge -----
     if (inp.shiftTap && !this.dead && this.grounded && this.dodgeT <= 0 && this.stagger <= 0 && this.stam >= 18) {
@@ -240,6 +254,12 @@ export class Player {
     this.landT = Math.max(0, this.landT - dt * 1.9);
     collideCircle(this.pos, 0.75);
     for (const e of ctx.enemies) { if (e.dead) continue; const d = this.pos.clone().sub(e.pos).setY(0); const l = d.length(), r = 0.75 + 0.8 * e.size; if (l < r && l > 1e-4) this.pos.addScaledVector(d, (r - l) / l * 0.8); }
+    if (ctx.creature) {
+      for (const [c, rad] of ctx.creature.spheres()) {
+        const d = this.pos.clone().sub(c).setY(0); const l = d.length(), r = 0.78 + rad;
+        if (l < r && l > 1e-4) this.pos.addScaledVector(d, (r - l) / l * 0.85);
+      }
+    }
 
     // Sync holder yaw immediately so gunDirC uses current frame's orientation (no 1-frame aim lag!)
     this.ch.holder.position.copy(this.pos);
@@ -293,17 +313,18 @@ export class Player {
     o.z -= this.recoil * 0.085; o.y += this.recoil * 0.022;
     rq.premultiply(new Q4().setFromAxisAngle(new V3(1, 0, 0), -this.recoil * 0.26));
 
-    // ----- CINEMATIC ONE-HANDED RELOAD (2.4s: shoulder raise -> smooth upward toss -> receiver catch -> downward pull dumping shells -> upward rack -> micro-toss -> pistol grip catch) -----
+    // ----- CINEMATIC ONE-HANDED RELOAD (2.4s, anatomical right-shoulder alignment -> ZERO arm distortion, higher firm body grip!) -----
     this.right.gripAlt = 0;
     this.right.free = 0;
     if (this.reloadT > 0) {
       const u = clamp(1 - this.reloadT / RELOAD_DUR, 0, 1);
       const baseO = o.clone(), baseQ = rq.clone();
-      const shO = new V3(-0.02, -0.06, 0.21), shQ = aimQ(16, 26, -16);
-      const catchBodyO = new V3(-0.01, -0.05, 0.22), catchBodyQ = aimQ(14, 44, -22);
-      const pullDownO = new V3(-0.03, -0.27, 0.19), pullDownQ = aimQ(10, -24, -56);
-      const rackUpO = new V3(-0.01, -0.05, 0.23), rackUpQ = aimQ(14, 34, -22);
-      const gripCatchO = new V3(-0.03, -0.10, 0.22), gripCatchQ = aimQ(4, 6, 0);
+      // Kept cleanly along the right shoulder line (x = -0.09..-0.13) with moderate anatomical roll (-8..-24 deg) so arm NEVER twists!
+      const shO = new V3(-0.10, -0.08, 0.23), shQ = aimQ(10, 22, -10);
+      const catchBodyO = new V3(-0.10, -0.06, 0.25), catchBodyQ = aimQ(8, 30, -14);
+      const pullDownO = new V3(-0.12, -0.25, 0.22), pullDownQ = aimQ(6, -14, -24);
+      const rackUpO = new V3(-0.10, -0.07, 0.25), rackUpQ = aimQ(8, 26, -12);
+      const gripCatchO = new V3(-0.09, -0.12, 0.23), gripCatchQ = aimQ(4, 4, -2);
 
       if (u < 0.18) {
         // Phase 1: Bring shotgun smoothly up near right shoulder
@@ -311,19 +332,19 @@ export class Player {
         o.copy(baseO).lerp(shO, t);
         rq.copy(baseQ).slerp(shQ, t);
       } else if (u < 0.33) {
-        // Phase 2: Gentle one-handed upward toss & palm shifts to catch receiver body
+        // Phase 2: Gentle one-handed upward toss & palm turns firmly higher up onto receiver/body
         const t = (u - 0.18) / 0.15;
         const arc = Math.sin(t * Math.PI);
         o.copy(shO).lerp(catchBodyO, sstep(0, 1, t));
-        o.y += arc * 0.095; o.z += arc * 0.025;
+        o.y += arc * 0.085; o.z += arc * 0.02;
         rq.copy(shQ).slerp(catchBodyQ, sstep(0, 1, t));
-        this.right.free = arc * 0.88;
+        this.right.free = arc * 0.85;
         this.right.gripAlt = sstep(0.22, 0.31, u);
       } else if (u < 0.58) {
-        // Phase 3: Heavy downward pull on receiver, tipping breech to dump spent shells
+        // Phase 3: Heavy downward pull holding firmly higher on the shotgun, dumping spent shells
         const t = sstep(0.33, 0.47, u);
         o.copy(catchBodyO).lerp(pullDownO, t);
-        if (u > 0.46) o.y += Math.sin((u - 0.46) * 58) * 0.012 * (1 - (u - 0.46) / 0.12);
+        if (u > 0.46) o.y += Math.sin((u - 0.46) * 54) * 0.010 * (1 - (u - 0.46) / 0.12);
         rq.copy(catchBodyQ).slerp(pullDownQ, t);
         this.right.gripAlt = 1;
       } else if (u < 0.74) {
@@ -333,18 +354,18 @@ export class Player {
         rq.copy(pullDownQ).slerp(rackUpQ, t);
         this.right.gripAlt = 1;
       } else if (u < 0.87) {
-        // Phase 5: Smooth micro-toss releasing receiver & catching back onto pistol grip
+        // Phase 5: Smooth micro-toss releasing upper body & catching firmly back onto pistol grip
         const t = (u - 0.74) / 0.13;
         const arc = Math.sin(t * Math.PI);
         o.copy(rackUpO).lerp(gripCatchO, sstep(0, 1, t));
-        o.y += arc * 0.068;
+        o.y += arc * 0.062;
         rq.copy(rackUpQ).slerp(gripCatchQ, sstep(0, 1, t));
-        this.right.free = arc * 0.72;
+        this.right.free = arc * 0.68;
         this.right.gripAlt = 1 - sstep(0.77, 0.85, u);
       } else {
         // Phase 6: Cushion the grip catch and settle naturally back to carry/aim pose
         const t = sstep(0.87, 1.0, u);
-        const cushion = Math.sin(clamp((u - 0.87) / 0.06, 0, 1) * Math.PI) * -0.022;
+        const cushion = Math.sin(clamp((u - 0.87) / 0.06, 0, 1) * Math.PI) * -0.020;
         o.copy(gripCatchO).lerp(baseO, t);
         o.y += cushion;
         rq.copy(gripCatchQ).slerp(baseQ, t);

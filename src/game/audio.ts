@@ -19,6 +19,13 @@ const AUDIO_FILES: Record<string, string> = {
   jumpClank: 'audio/armor_jump_clank.mp3',
   rustyCreak: 'audio/armor_rusty_creak.mp3',
   thickGroan: 'audio/armor_thick_groan.mp3',
+  cDeep: 'audio/creature_deep.mp3',
+  cStomach: 'audio/creature_stomach.mp3',
+  cDistorted: 'audio/creature_distorted.mp3',
+  cJaws: 'audio/creature_jaws.mp3',
+  cOverlap: 'audio/creature_overlap.mp3',
+  cRoar: 'audio/creature_roar.mp3',
+  cTentacles: 'audio/creature_tentacles.mp3',
 };
 
 /** Detect strong acoustic transients (individual heavy footsteps/clanks) inside a longer recording */
@@ -65,6 +72,15 @@ export class Sfx {
   private transients: Record<string, number[]> = {};
   private loadingStarted = false;
   private loops: Partial<Record<'walkGear' | 'runClatter' | 'sprintHeavy', LoopTrack>> = {};
+  private creatureLoops: Partial<Record<'cDeep' | 'cStomach' | 'cTentacles', LoopTrack>> = {};
+  private creatureBus: GainNode | null = null;
+  private creatureFilter: BiquadFilterNode | null = null;
+  private creaturePanner: StereoPannerNode | null = null;
+  private creatureDry: GainNode | null = null;
+  private creatureWet: GainNode | null = null;
+  private cVocalCool = 2.8;
+  private cWetCool = 1.9;
+  private cRoarCool = 8.5;
   private stepIdx = 0;
   private creakCool = 3.5;
   private turnCool = 0.4;
@@ -104,6 +120,25 @@ export class Sfx {
     // Soft-clipping analog saturation curve for realistic 12-gauge shotgun punch
     this.satCurve = new Float32Array(new ArrayBuffer(512 * 4));
     for (let i = 0; i < 512; i++) { const x = (i * 2) / 511 - 1; this.satCurve[i] = Math.tanh(x * 3.2); }
+    // Spatialized sinister creature audio bus (distance-attenuated lowpass + stereo panner + eerie hall reverb!)
+    this.creatureBus = c.createGain();
+    this.creatureFilter = c.createBiquadFilter();
+    this.creatureFilter.type = 'lowpass'; this.creatureFilter.frequency.value = 650; this.creatureFilter.Q.value = 0.85;
+    this.creaturePanner = typeof c.createStereoPanner === 'function' ? c.createStereoPanner() : null;
+    this.creatureDry = c.createGain(); this.creatureDry.gain.value = 0.0001;
+    this.creatureWet = c.createGain(); this.creatureWet.gain.value = 0.0001;
+    this.creatureBus.connect(this.creatureFilter);
+    if (this.creaturePanner) {
+      this.creatureFilter.connect(this.creaturePanner);
+      this.creaturePanner.connect(this.creatureDry);
+      this.creaturePanner.connect(this.creatureWet);
+    } else {
+      this.creatureFilter.connect(this.creatureDry);
+      this.creatureFilter.connect(this.creatureWet);
+    }
+    this.creatureDry.connect(this.dry);
+    this.creatureWet.connect(this.wet);
+
     this.ready = true;
     this.ambient();
     this.loadRealSounds();
@@ -125,9 +160,101 @@ export class Sfx {
           if (key === 'walkGear' || key === 'runClatter' || key === 'sprintHeavy') {
             this.startLoopBed(key, buf);
           }
+          if (key === 'cDeep' || key === 'cStomach' || key === 'cTentacles') {
+            this.startCreatureLoop(key, buf);
+          }
         })
         .catch(() => { /* graceful fallback to procedural */ });
     }
+  }
+
+  private startCreatureLoop(key: 'cDeep' | 'cStomach' | 'cTentacles', buf: AudioBuffer) {
+    if (!this.ready || !this.creatureBus || this.creatureLoops[key]) return;
+    const c = this.ctx;
+    const src = c.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+    src.loopStart = Math.min(0.35, buf.duration * 0.08);
+    src.loopEnd = Math.max(src.loopStart + 0.8, buf.duration - 0.35);
+    src.playbackRate.value = key === 'cDeep' ? 0.86 : key === 'cStomach' ? 0.90 : 0.92;
+    const filter = c.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = key === 'cDeep' ? 520 : key === 'cStomach' ? 900 : 3400;
+    const gain = c.createGain();
+    gain.gain.value = 0.0001;
+    src.connect(filter); filter.connect(gain); gain.connect(this.creatureBus);
+    src.start(0, src.loopStart + Math.random() * Math.max(0.1, src.loopEnd - src.loopStart - 0.2));
+    this.creatureLoops[key] = { src, gain, filter };
+  }
+
+  private playCreatureOneShot(key: string, gainAmt: number, rate = 0.92) {
+    if (!this.ready || !this.creatureBus) return;
+    const buf = this.buffers[key];
+    if (!buf) return;
+    const c = this.ctx, t = c.currentTime;
+    const src = c.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = rate;
+    const g = c.createGain();
+    const dur = buf.duration / rate;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(gainAmt, t + 0.06);
+    g.gain.setValueAtTime(gainAmt, Math.max(t + 0.07, t + dur - 0.22));
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(g); g.connect(this.creatureBus);
+    src.start(t);
+  }
+
+  /** Spatial proximity-driven sinister horror soundscape for the aberration (swells & gets wetter/louder as you approach!) */
+  updateCreature(dt: number, dist: number, pan: number) {
+    if (!this.ready || !this.creatureDry || !this.creatureWet || !this.creatureFilter) return;
+    const now = this.ctx.currentTime;
+    // Always faintly ominous in the arena hall even far away (0.09), swelling dramatically up to 1.0 within 3.5m!
+    const rawProx = clamp(1 - (dist - 3.2) / 21.0, 0, 1);
+    const prox = 0.09 + 0.91 * Math.pow(rawProx, 1.45);
+
+    if (this.creaturePanner) this.creaturePanner.pan.setTargetAtTime(clamp(pan, -0.88, 0.88), now, 0.08);
+    // Lowpass opens from eerie muffled dark sub-rumble (320Hz far) to visceral wet detail (7800Hz close!)
+    this.creatureFilter.frequency.setTargetAtTime(320 + Math.pow(rawProx, 1.3) * 7480, now, 0.14);
+    // Far = heavy reverberant dread; Close = direct claustrophobic punch + cavernous tail
+    this.creatureDry.gain.setTargetAtTime(0.04 + prox * 1.05, now, 0.12);
+    this.creatureWet.gain.setTargetAtTime(0.24 + prox * 0.72, now, 0.12);
+
+    // Continuous overlapping beds: deep presence, stomach rumble, wet slithering tentacles
+    if (this.creatureLoops.cDeep) {
+      this.creatureLoops.cDeep.gain.gain.setTargetAtTime(0.24 + prox * 0.42, now, 0.18);
+    }
+    if (this.creatureLoops.cStomach) {
+      this.creatureLoops.cStomach.gain.gain.setTargetAtTime(0.14 + prox * 0.52, now, 0.18);
+    }
+    if (this.creatureLoops.cTentacles) {
+      this.creatureLoops.cTentacles.gain.gain.setTargetAtTime(0.04 + Math.pow(rawProx, 1.2) * 0.50, now, 0.16);
+    }
+
+    // Periodic sinister distorted groans & overlapping horror voices (faster & louder when close)
+    this.cVocalCool -= dt * (0.75 + rawProx * 0.85);
+    if (this.cVocalCool <= 0) {
+      this.cVocalCool = 4.2 + Math.random() * 4.5;
+      const pick = Math.random() < 0.55 ? 'cDistorted' : 'cOverlap';
+      this.playCreatureOneShot(pick, 0.32 + rawProx * 0.45, 0.82 + Math.random() * 0.18);
+    }
+    // Periodic wet jaws snapping/slobbering (especially creepy as you approach!)
+    this.cWetCool -= dt * (0.65 + rawProx * 1.1);
+    if (this.cWetCool <= 0) {
+      this.cWetCool = 3.2 + Math.random() * 3.8;
+      this.playCreatureOneShot('cJaws', 0.25 + rawProx * 0.62, 0.86 + Math.random() * 0.22);
+    }
+    // Intense sudden aggressive guttural snarl when getting dangerously close (< 9.5m)
+    this.cRoarCool -= dt;
+    if (rawProx > 0.55 && this.cRoarCool <= 0) {
+      this.cRoarCool = 9.5 + Math.random() * 7.5;
+      this.playCreatureOneShot('cRoar', 0.42 + rawProx * 0.48, 0.84 + Math.random() * 0.14);
+    }
+  }
+
+  creatureHit() {
+    this.playCreatureOneShot('cRoar', 0.85, 0.88 + Math.random() * 0.16);
+    this.playCreatureOneShot('cJaws', 0.55, 0.95);
   }
 
   private startLoopBed(key: 'walkGear' | 'runClatter' | 'sprintHeavy', buf: AudioBuffer) {

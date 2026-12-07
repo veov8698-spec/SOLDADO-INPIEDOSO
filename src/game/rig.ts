@@ -112,12 +112,11 @@ class Cloth {
     for (let c = 0; c < this.cols - 1; c++) for (let r = 0; r < this.rows; r++) this.latLen[c].push(this.restM[c][r].distanceTo(this.restM[c + 1][r]) * ch.k);
   }
 
-  /** Rest drape position in world space, shifted slightly outward (-Z) so cape never hugs/sticks into back armor */
+  /** Rest drape position in world space, shifted slightly outward (-Z) so cape drapes cleanly OVER the waist-holstered shotgun without clipping! */
   followWorld(c: number, r: number, chestPos: THREE.Vector3, chestQ: THREE.Quaternion, hm: THREE.Matrix4, out: THREE.Vector3) {
     const rf = r / (this.rows - 1);
     out.copy(this.restOff[c][r]);
-    // Gentle outward hang clearance away from back armor & back-mounted sword
-    out.z -= 0.014 + 0.032 * rf;
+    out.z -= 0.026 + 0.042 * rf;
     return out.applyQuaternion(chestQ).add(chestPos).multiplyScalar(this.ch.k).applyMatrix4(hm);
   }
 
@@ -456,6 +455,7 @@ export class Character {
   spr = { pitch: 0, pitchV: 0, roll: 0, rollV: 0, hy: 0, hyV: 0, hp: 0, hpV: 0, stomp: 0, stompV: 0 };
   private groundFix = 0;
   private bodyGripP = new V3();
+  private bodyGripQ = new Q4();
   weaponL: THREE.Object3D | null = null; weaponR: THREE.Object3D | null = null;
   attach: Record<'L' | 'R', { q: THREE.Quaternion; p: THREE.Vector3 }> = { L: { q: new Q4(), p: new V3() }, R: { q: new Q4(), p: new V3() } };
   woff = { L: new V3(), R: new V3(), Lv: new V3(), Rv: new V3() };
@@ -506,10 +506,15 @@ export class Character {
     this.attach[side].q.copy(q); this.attach[side].p.copy(hold).applyQuaternion(H0.clone().invert());
   }
 
-  /** palm position on the shotgun receiver (gun-local, scaled) used by the reload catch */
-  setBodyGrip(bodyLocal: THREE.Vector3) {
+  /** Firm palm position + natural turned wrist grip higher up on the shotgun receiver/body used during reload */
+  setBodyGrip(bodyLocal: THREE.Vector3, pitchDeg = 6, rollDeg = -18) {
     const at = this.attach.R;
-    this.bodyGripP.copy(at.p).sub(bodyLocal.clone().applyQuaternion(at.q));
+    // Rotate gun slightly relative to Hand.R so wrist sits straight & palm wraps firmly around upper receiver/forend
+    const relQ = new Q4()
+      .setFromAxisAngle(new V3(1, 0, 0), pitchDeg * D2R)
+      .multiply(new Q4().setFromAxisAngle(new V3(0, 0, 1), rollDeg * D2R));
+    this.bodyGripQ.copy(at.q).multiply(relQ);
+    this.bodyGripP.copy(at.p).sub(bodyLocal.clone().applyQuaternion(this.bodyGripQ));
   }
 
   setLOD(i: number) {
@@ -578,11 +583,11 @@ export class Character {
     const mixUpQ = up.quaternion.clone(), mixFaQ = fa.quaternion.clone(), mixHdQ = hd.quaternion.clone();
     const sh = this.wpos(up, new V3());
     const at0 = this.attach[side];
-    // Reload choreography: gripAlt blends the palm from the pistol grip to the receiver ("corpo") of the shotgun
+    // Reload choreography: gripAlt blends palm position AND orientation cleanly onto upper receiver/forend body
     const gAlt = side === 'R' ? clamp(spec.gripAlt ?? 0, 0, 1) : 0;
     const free = side === 'R' ? clamp(spec.free ?? 0, 0, 1) : 0;
     const at = gAlt > 0.001
-      ? { p: at0.p.clone().lerp(this.bodyGripP, gAlt), q: at0.q }
+      ? { p: at0.p.clone().lerp(this.bodyGripP, gAlt), q: at0.q.clone().slerp(this.bodyGripQ, gAlt) }
       : at0;
     const holdPos = spec.off.clone().applyQuaternion(this.chestQ).add(sh).add(this.woff[side]);
     const holdQ = this.chestQ.clone().multiply(spec.q);
@@ -596,12 +601,12 @@ export class Character {
     const rel = hTarget.clone().sub(sh); if (rel.length() > reach) hTarget.copy(sh).addScaledVector(rel.setLength(reach), 1);
 
     const pole = side === 'R'
-      ? new V3(-0.68, -0.68, -0.32).normalize() // natural right shooting elbow tucked out-down-back
+      ? new V3(-0.74, -0.62, -0.28).normalize() // natural right elbow kept cleanly outward (prevents shoulder/elbow pinch!)
       : new V3(0.7, -0.55, -0.7).normalize();
     this.ik2(up, fa, hd, hTarget, pole);
 
     // Surgical wrist-twist distribution (Swing-Twist decomposition around ForeArm->Hand axis):
-    // Roll ForeArm 75% toward Hand's axial orientation so the wrist armor NEVER pinches or twists!
+    // Clamp axial twist angle to ±60° and roll ForeArm 65% so forearm/wrist armor NEVER pinches or distorts!
     const faPos = this.wpos(fa, T.v1).clone();
     const hdPos = this.wpos(hd, T.v2).clone();
     const faAxis = hdPos.sub(faPos).normalize();
@@ -609,11 +614,18 @@ export class Character {
     const dq = T.q2.copy(handQ).multiply(curHdQ.clone().invert());
     if (dq.w < 0) dq.set(-dq.x, -dq.y, -dq.z, -dq.w);
     const proj = dq.x * faAxis.x + dq.y * faAxis.y + dq.z * faAxis.z;
-    const twistQ = T.q3.set(faAxis.x * proj, faAxis.y * proj, faAxis.z * proj, dq.w).normalize();
-    const foreRoll = T.q4.identity().slerp(twistQ, 0.75);
+    const rawAng = 2 * Math.atan2(proj, dq.w);
+    const clampedAng = clamp(rawAng, -1.05, 1.05);
+    const foreRoll = T.q4.setFromAxisAngle(faAxis, clampedAng * 0.65);
     const faWQ = fa.getWorldQuaternion(new Q4());
     this.setWorldQuat(fa, foreRoll.clone().multiply(faWQ));
-    this.setWorldQuat(hd, handQ);
+    // Re-orient hand cleanly while preserving natural twist ceiling
+    if (Math.abs(rawAng) > 1.05) {
+      const fixQ = T.q3.setFromAxisAngle(faAxis, clampedAng - rawAng);
+      this.setWorldQuat(hd, fixQ.multiply(handQ.clone()));
+    } else {
+      this.setWorldQuat(hd, handQ);
+    }
 
     if (e < 0.995) {
       up.quaternion.copy(mixUpQ).slerp(up.quaternion, e);
@@ -747,19 +759,27 @@ export class Character {
       this.d('Neck', hPitch * 0.4, hYaw * 0.42, -cRoll * 0.35);
       this.d('Head', hPitch * 0.6, hYaw * 0.58, -cRoll * 0.45);
 
-      // Living Left Arm while idle with shotgun in right hand (breaks static mannequin pose!)
+      // Living Left Arm while idle (breaks static mannequin pose! Closed fist baked in soldier.glb v5)
       const armIdleW = idleW * (p.left.hold < 0.05 ? 1 : 0) * (p.aiming ? 0.4 : 1);
       if (armIdleW > 0.005) {
         const armSway = Math.sin(this.time * 0.88 + 0.5);
         const gauntletFlex = Math.pow(Math.max(0, Math.sin(this.time * 0.55 - 0.8)), 2);
-        // Shoulder rises gently on heavy inhale and settles on exhale
         this.d('ShoulderL', breath * 0.02 * armIdleW, shift * 0.02 * armIdleW, (0.022 + breath * 0.032) * armIdleW);
-        // UpperArm relaxed slightly outward (+Z = left away from hip) & natural gentle breathing swing (-X = forward)
         this.d('UpperArmL', (-0.075 + armSway * 0.045 - breath * 0.024) * armIdleW, (0.06 + shift * 0.035) * armIdleW, (0.088 + breath * 0.026 + shift * 0.022) * armIdleW);
-        // ForeArm naturally bent forward (-X = elbow flexion) with subtle periodic gauntlet flex & breath weight
         this.d('ForeArmL', (-0.26 - breath * 0.048 - gauntletFlex * 0.13 + armSway * 0.03) * armIdleW, (-0.11 - gauntletFlex * 0.06) * armIdleW, (-0.045 + Math.sin(this.time * 0.72) * 0.024) * armIdleW);
-        // Hand / gauntlet relaxed twist and occasional subtle fist adjustment
         this.d('HandL', (0.06 + Math.sin(this.time * 1.15) * 0.055 + gauntletFlex * 0.09) * armIdleW, (0.05 + armSway * 0.04) * armIdleW, (-0.06 + breath * 0.035) * armIdleW);
+      }
+
+      // Living Right Arm while UNARMED idle (shotgun stowed at waist -> both clenched fists ready & breathing!)
+      const armRIdleW = idleW * (p.right.hold < 0.05 ? 1 : 0);
+      if (armRIdleW > 0.005) {
+        const armSwayR = Math.sin(this.time * 0.82 + 2.4);
+        const flexR = Math.pow(Math.max(0, Math.sin(this.time * 0.52 + 1.1)), 2);
+        this.d('ShoulderR', breath * 0.02 * armRIdleW, -shift * 0.02 * armRIdleW, -(0.022 + breath * 0.032) * armRIdleW);
+        // Mirror Z sign (-Z = outward right away from right hip), same -X (forward elbow bend!)
+        this.d('UpperArmR', (-0.085 + armSwayR * 0.042 - breath * 0.024) * armRIdleW, (-0.06 + shift * 0.032) * armRIdleW, -(0.092 + breath * 0.026 - shift * 0.022) * armRIdleW);
+        this.d('ForeArmR', (-0.28 - breath * 0.048 - flexR * 0.12 + armSwayR * 0.028) * armRIdleW, (0.11 + flexR * 0.055) * armRIdleW, (0.048 + Math.sin(this.time * 0.68 + 1.2) * 0.024) * armRIdleW);
+        this.d('HandR', (0.06 + Math.sin(this.time * 1.08 + 1.5) * 0.05 + flexR * 0.08) * armRIdleW, (-0.06 + armSwayR * 0.04) * armRIdleW, (0.065 - breath * 0.035) * armRIdleW);
       }
 
       this.applyAdditiveDeltas();

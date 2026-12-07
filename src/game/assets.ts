@@ -4,8 +4,9 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { asset, SHOTGUN_SCALE, SWORD_SCALE } from './config';
 
-export interface Assets { soldier: any; weapons: any; smeta: any; wmeta: any; locomotion: any }
+export interface Assets { soldier: any; weapons: any; smeta: any; wmeta: any; locomotion: any; creature: any; cmeta: any }
 export interface LoadOpts { maxTex?: number; maxAniso?: number; signal?: AbortSignal }
+export const creatureUniforms = { uTime: { value: 0 }, uProx: { value: 0 } };
 
 async function fetchBufferWithProgress(url: string, onProg: (p: number) => void, signal?: AbortSignal): Promise<ArrayBuffer> {
   const res = await fetch(url, { signal });
@@ -42,28 +43,37 @@ export async function loadAssets(onProgress: (p: number, label: string) => void,
   const maxAniso = Math.max(1, Math.min(16, opts.maxAniso ?? 16));
   const loader = new GLTFLoader();
   loader.setMeshoptDecoder(MeshoptDecoder);
-  const prog = [0, 0];
-  const rep = (label: string) => onProgress((prog[0] + prog[1]) / 2, label);
+  const prog = [0, 0, 0];
+  const rep = (label: string) => onProgress((prog[0] + prog[1] + prog[2]) / 3, label);
 
-  const [soldierBuf, weaponsBuf, smeta, wmeta, locomotion] = await Promise.all([
-    fetchBufferWithProgress(asset('models/soldier.glb'), (p) => { prog[0] = p * 0.8; rep('Soldado OLHO DA MORTE'); }, signal),
-    fetchBufferWithProgress(asset('models/weapons.glb'), (p) => { prog[1] = p * 0.8; rep('Armamentos'); }, signal),
+  const [soldierBuf, weaponsBuf, creatureBuf, smeta, wmeta, cmeta, locomotion] = await Promise.all([
+    fetchBufferWithProgress(asset('models/soldier.glb'), (p) => { prog[0] = p * 0.78; rep('Soldado OLHO DA MORTE'); }, signal),
+    fetchBufferWithProgress(asset('models/weapons.glb'), (p) => { prog[1] = p * 0.78; rep('Armamentos'); }, signal),
+    fetchBufferWithProgress(asset('models/creature.glb'), (p) => { prog[2] = p * 0.78; rep('Aberração Cósmica'); }, signal).catch(() => null),
     fetch(asset('models/soldier.meta.json'), { signal }).then((r) => { if (!r.ok) throw new Error(`meta 404`); return r.json(); }),
     fetch(asset('models/weapons.meta.json'), { signal }).then((r) => { if (!r.ok) throw new Error(`wmeta 404`); return r.json(); }),
+    fetch(asset('models/creature.meta.json'), { signal }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
     fetch(asset('models/locomotion.json'), { signal }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
   ]);
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 
-  onProgress(0.85, 'Decodificando malhas 3D');
+  onProgress(0.83, 'Decodificando malhas 3D');
   const soldier = await parseGLB(loader, soldierBuf);
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-  onProgress(0.93, 'Decodificando armamentos');
+  onProgress(0.90, 'Decodificando armamentos');
   const weapons = await parseGLB(loader, weaponsBuf);
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  let creature: any = null;
+  if (creatureBuf) {
+    onProgress(0.95, 'Decodificando aberração');
+    creature = await parseGLB(loader, creatureBuf);
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  }
 
   const texCap = location.search.includes('lowtex') ? 512 : (opts.maxTex ?? 2048);
   const seen = new Set<any>();
-  for (const sc of [soldier.scene, weapons.scene]) {
+  const scenes = creature ? [soldier.scene, weapons.scene, creature.scene] : [soldier.scene, weapons.scene];
+  for (const sc of scenes) {
     sc.traverse((o: any) => {
       if (!o.isMesh || !o.material) return;
       for (const t of [o.material.map, o.material.normalMap, o.material.metalnessMap, o.material.roughnessMap]) {
@@ -93,8 +103,76 @@ export async function loadAssets(onProgress: (p: number, label: string) => void,
       if (t) { t.anisotropy = maxAniso; t.needsUpdate = true; }
     }
   });
+  if (creature) {
+    let wetMat: THREE.MeshPhysicalMaterial | null = null;
+    creature.scene.traverse((o: any) => {
+      if (!o.isMesh || !o.material) return;
+      if (!wetMat) wetMat = tuneCreature(o.material as THREE.MeshStandardMaterial, maxAniso);
+      o.material = wetMat;
+    });
+  }
   onProgress(1, 'Assets prontos');
-  return { soldier, weapons, smeta, wmeta, locomotion };
+  return { soldier, weapons, smeta, wmeta, locomotion, creature, cmeta };
+}
+
+/** Upgrade creature flesh material with wet slimy mucus clearcoat, dripping specular sheen & organic sub-dermal crawling skin motion! */
+export function tuneCreature(src: THREE.MeshStandardMaterial, maxAniso = 16): THREE.MeshPhysicalMaterial {
+  for (const t of [src.map, src.normalMap, src.metalnessMap, src.roughnessMap]) {
+    if (t) { t.anisotropy = maxAniso; t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.needsUpdate = true; }
+  }
+  const m = new THREE.MeshPhysicalMaterial({
+    name: 'Creature_WetFlesh',
+    map: src.map,
+    normalMap: src.normalMap,
+    normalScale: new THREE.Vector2(1.45, 1.45),
+    roughnessMap: src.roughnessMap,
+    metalnessMap: src.metalnessMap,
+    color: new THREE.Color(0.92, 0.88, 0.86),
+    roughness: 0.42,
+    metalness: 0.08,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.085,
+    ior: 1.46,
+    reflectivity: 0.9,
+    envMapIntensity: 1.85,
+  });
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.uTime = creatureUniforms.uTime;
+    sh.uniforms.uProx = creatureUniforms.uProx;
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', `#include <common>
+        uniform float uTime; uniform float uProx;
+        varying vec3 vCreatLocal;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        vCreatLocal = position;
+        // Organic crawling sub-dermal peristalsis & wet muscle tremor (zeroed near grounded feet y < 0.22m!)
+        float moveMask = smoothstep(0.22, 0.72, position.y);
+        float w1 = sin(position.y * 8.5 - uTime * 2.4 + position.z * 5.2);
+        float w2 = sin(position.x * 11.0 + position.z * 9.0 + uTime * 3.8);
+        float pulse = sin(uTime * 1.45) * 0.5 + 0.5;
+        float crawl = (w1 * 0.65 + w2 * 0.35) * (0.0085 + 0.0045 * pulse + 0.004 * uProx) * moveMask;
+        transformed += objectNormal * crawl;`);
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>
+        uniform float uTime; uniform float uProx;
+        varying vec3 vCreatLocal;`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+        // Glistening dripping mucus/slime film flowing slowly downward across the creature's wet skin!
+        float drip1 = sin(vCreatLocal.x * 18.0 + sin(vCreatLocal.y * 6.0 + uTime * 0.5) * 2.0) * 0.5 + 0.5;
+        float drip2 = sin(vCreatLocal.y * 14.0 + uTime * 1.35 + vCreatLocal.z * 9.0) * 0.5 + 0.5;
+        float wetStreak = smoothstep(0.22, 0.85, drip1 * 0.55 + drip2 * 0.45);
+        roughnessFactor = clamp(mix(roughnessFactor * 0.46, 0.09, wetStreak), 0.07, 0.48);`)
+      .replace('#include <clearcoat_roughness_fragment>', `#include <clearcoat_roughness_fragment>
+        float slimeGlint = sin(vCreatLocal.y * 16.0 + uTime * 1.65 + vCreatLocal.x * 12.0) * 0.5 + 0.5;
+        clearcoatRoughnessFactor = clamp(mix(0.05, 0.19, slimeGlint), 0.04, 0.22);`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+        // Subtle eerie warm organic vein/gullet pulse deep in dark crevices (intensifies as player gets close)
+        float vPulse = 0.5 + 0.5 * sin(uTime * 2.1 + vCreatLocal.z * 4.5 - vCreatLocal.y * 3.0);
+        float fleshy = smoothstep(0.08, 0.35, diffuseColor.r - diffuseColor.b * 0.7);
+        totalEmissiveRadiance += vec3(0.38, 0.04, 0.02) * fleshy * (0.05 + 0.14 * vPulse) * (0.45 + 0.55 * uProx);`);
+  };
+  m.customProgramCacheKey = () => 'creature-wet-slime-v1';
+  return m;
 }
 
 const done = new WeakSet<any>();
