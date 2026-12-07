@@ -142,14 +142,14 @@ class Cloth {
     const flare = clamp(speed / 4.4, 0, 1);
     const invChestQ = chestQ.clone().invert();
     const rPelvis = 0.16 * k, rThigh = 0.12 * k, rShin = 0.10 * k;
-    const maxStep = 0.036 * k; // responsive natural wind motion while still preventing recoil explosions!
-    // Organic world-space atmospheric breeze with shifting gusts (keeps cape alive even while standing still!)
-    const windAng = Math.sin(this.t * 0.27) * 0.65 + 0.55;
-    const gust = 0.68 + 0.32 * Math.sin(this.t * 0.85) + 0.22 * Math.sin(this.t * 2.15 + 1.1);
+    const maxStep = 0.048 * k; // fluid supple fabric motion while preventing recoil explosions!
+    // Organic world-space atmospheric breeze with shifting gusts (keeps cape softly billowing even while idle!)
+    const windAng = Math.sin(this.t * 0.27) * 0.72 + 0.55;
+    const gust = 0.72 + 0.34 * Math.sin(this.t * 0.85) + 0.24 * Math.sin(this.t * 2.15 + 1.1);
     const windWx = Math.sin(windAng), windWz = Math.cos(windAng);
     const rightW = T.v1.set(1, 0, 0).transformDirection(hm);
     // Project ambient breeze onto cape back (clamped positive so wind never pushes cape into back armor!) & side
-    const windBack = Math.max(0.28, windWx * cp.back.x + windWz * cp.back.z);
+    const windBack = Math.max(0.32, windWx * cp.back.x + windWz * cp.back.z);
     const windSide = windWx * rightW.x + windWz * rightW.z;
 
     for (let s = 0; s < sub; s++) {
@@ -167,44 +167,44 @@ class Cloth {
         pp.copy(p);
         const rf = r / (this.rows - 1);
         const sideN = (c / (this.cols - 1) - 0.5) * 2;
-        // Multi-frequency traveling wind billows + subtle hem flutter down the war-cloak
-        const wave = Math.sin(this.t * 3.0 - r * 1.15 + c * 0.72) * 0.62
-          + Math.sin(this.t * 1.45 - r * 0.7 - c * 1.05) * 0.38;
-        const flutter = Math.sin(this.t * 5.2 - r * 1.85 + c * 1.4) * 0.32 * rf;
-        const windAmp = (1.65 + 3.2 * flare) * (0.22 + 0.78 * rf) * gust;
+        // Independent supple multi-frequency cloth waves + organic hem ripples across every column/row
+        const wave = Math.sin(this.t * 2.85 - r * 1.45 + c * 1.05) * 0.62
+          + Math.sin(this.t * 1.4 - r * 0.85 - c * 1.25) * 0.38;
+        const flutter = Math.sin(this.t * 5.0 - r * 2.0 + c * 1.65) * 0.42 * rf;
+        const windAmp = (2.15 + 3.6 * flare) * (0.28 + 0.72 * rf) * gust;
         this.followWorld(c, r, chestPos, chestQ, hm, f);
-        // Dramatic flowing heavy war-cloak: natural cloth momentum (0.955), living wind billows, grounded weight
-        const damping = 0.955;
-        const gy = -13.2 * (1 - 0.32 * flare * rf);
-        const sk = 0.55 + 1.65 * (1 - rf);
-        const trail = (0.55 + 4.4 * flare * flare) * rf;
-        const turnSway = clamp(turnRate, -2.8, 2.8) * 0.85 * rf;
-        const backPush = trail + (windBack * 0.85 + (wave + flutter) * 0.72) * windAmp;
-        const sidePush = turnSway + (windSide * 0.75 + wave * 0.42 * sideN + flutter * 0.45) * windAmp;
-        const liftUp = (0.35 * gust + 0.45 * flare + wave * 0.35) * rf * 1.45;
+        // Supple, soft, fluid cloth: near-zero rest-pose tether on lower cape so fabric bends, folds & flows freely!
+        const damping = 0.968;
+        const gy = -9.8 * (1 - 0.34 * flare * rf);
+        const sk = 0.95 * Math.pow(1 - rf, 2.2);
+        const trail = (0.65 + 4.8 * flare * flare) * rf;
+        const turnSway = clamp(turnRate, -2.8, 2.8) * 1.15 * rf;
+        const backPush = trail + (windBack * 0.88 + (wave + flutter) * 0.85) * windAmp;
+        const sidePush = turnSway + (windSide * 0.85 + wave * 0.58 * sideN + flutter * 0.55) * windAmp;
+        const liftUp = (0.42 * gust + 0.55 * flare + wave * 0.48) * rf * 1.55;
         const ax = (f.x - p.x) * sk + cp.back.x * backPush + rightW.x * sidePush;
-        const ay = gy + liftUp + (f.y - p.y) * sk * 0.15;
+        const ay = gy + liftUp + (f.y - p.y) * sk * 0.12;
         const az = (f.z - p.z) * sk + cp.back.z * backPush + rightW.z * sidePush;
         p.x += vx * damping + ax * h * h;
         p.y += vy * damping + ay * h * h;
         p.z += vz * damping + az * h * h;
       }
 
-      // Distance + collision constraints
-      for (let it = 0; it < 5; it++) {
+      // Distance + collision constraints (soft lateral flex so cape folds & pleats like real soft cloth instead of a stiff board!)
+      for (let it = 0; it < 4; it++) {
         for (let c = 0; c < this.cols; c++) for (let r = 1; r < this.rows; r++) {
           const a = this.P[c][r - 1], b = this.P[c][r];
           const d = T.v1.copy(b).sub(a); const l = d.length() || 1e-5;
           const diff = (l - this.restLen[c][r - 1]) / l;
           if (r - 1 === 0) b.addScaledVector(d, -diff);
-          else { a.addScaledVector(d, diff * 0.45); b.addScaledVector(d, -diff * 0.55); }
+          else { a.addScaledVector(d, diff * 0.42); b.addScaledVector(d, -diff * 0.58); }
         }
         for (let c = 0; c < this.cols - 1; c++) for (let r = 1; r < this.rows; r++) {
           const a = this.P[c][r], b = this.P[c + 1][r];
           const d = T.v1.copy(b).sub(a); const l = d.length() || 1e-5;
           const rest = this.latLen[c][r];
           const diff = (l - rest) / l;
-          if (l > rest * 1.06 || l < rest * 0.88) { a.addScaledVector(d, diff * 0.25); b.addScaledVector(d, -diff * 0.25); }
+          if (l > rest * 1.14 || l < rest * 0.78) { a.addScaledVector(d, diff * 0.14); b.addScaledVector(d, -diff * 0.14); }
         }
         // Back-armor plane constraint + Pelvis/Thigh/Shin capsule colliders (with Verlet impulse bleed!)
         for (let c = 0; c < this.cols; c++) for (let r = 1; r < this.rows; r++) {

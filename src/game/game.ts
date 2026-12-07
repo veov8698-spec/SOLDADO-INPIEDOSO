@@ -42,7 +42,7 @@ export const hud = {
 export class Game {
   renderer: THREE.WebGLRenderer; scene = new THREE.Scene(); camera: THREE.PerspectiveCamera;
   studio!: Studio; fx!: FX; post!: Post; input: Input; player!: Player; enemies: Enemy[] = []; creature: Creature | null = null; assets!: Assets; ctx!: Ctx;
-  camYaw = 0; camPitch = 0.12; camDist = 3.6; pivot = new V3(0, 1.9, -9); camPos = new V3(); aimK = 0; sprintK = 0; dodgeK = 0; fovCur = 62; shotFov = 0;
+  camYaw = 0; camPitch = 0.11; camDist = 2.45; pivot = new V3(0, 1.84, -9); camPos = new V3(); aimK = 0; sprintK = 0; dodgeK = 0; fovCur = 62; shotFov = 0;
   hitStopT = 0; shakeAmt = 0; walkShake = 0; kickV = 0; kick = 0; bump = 0; bumpV = 0; lastSteps = 0; lastYaw = 0; lastPitch = 0; hasLastCam = false; landK = 0;
   blast = 0; blastT = 0; blastWorld = new V3();
   active = false; last = 0; time = 0; running = false; fpsAcc = 0; fpsN = 0;
@@ -269,7 +269,7 @@ export class Game {
     if (!this.dbgCam && this.active) {
       this.camYaw -= inp.dx * sens + (ak + inp.edgeTurn * 1.05) * dt * 2.1 * SETTINGS.sensitivity;
       this.camPitch = clamp(this.camPitch + (inp.dy * sens * (SETTINGS.invertY ? -1 : 1)) + akp * dt * 1.25, -0.82, 1.25);
-      if (inp.wheel) this.camDist = clamp(this.camDist + inp.wheel * 0.35, 1.55, 6.2);
+      if (inp.wheel) this.camDist = clamp(this.camDist + inp.wheel * 0.3, 1.35, 5.2);
     }
     this.ctx.camYaw = this.dbgCam ? this.dbgCam.yaw : this.camYaw; this.ctx.time = this.time;
     // simulation
@@ -326,14 +326,14 @@ export class Game {
     const yaw = d ? d.yaw : this.camYaw;
     const basePitch = d ? d.pitch : this.camPitch;
     const pitch = basePitch + this.kick * 0.55;
-    // Cinematic aim/shoot push-in closer to the soldier + lateral offset so soldier is NEVER under the crosshair!
-    const baseDist = d ? d.dist : lerp(this.camDist, Math.min(this.camDist, 2.15), this.aimK);
-    const dist = baseDist - this.sprintK * 0.12 + P.landT * 0.14;
-    const sideBase = clamp(this.camDist * 0.30, 0.78, 1.15);
-    const offX = d ? d.offX : lerp(sideBase, 1.08, this.aimK);
+    // Closer cinematic over-the-shoulder proximity behind the soldier (soldier stays cleanly to the left-rear behind the reticle!)
+    const baseDist = d ? d.dist : lerp(this.camDist, Math.min(this.camDist, 1.72), this.aimK);
+    const dist = baseDist - this.sprintK * 0.10 + P.landT * 0.12;
+    const sideBase = clamp(this.camDist * 0.31, 0.64, 0.96);
+    const offX = d ? d.offX : lerp(sideBase, 0.86, this.aimK);
 
-    // Pivot follows smoothly (drops slightly on cinematic aim push-in)
-    const target = d?.target ? d.target.clone() : P.pos.clone().add(new V3(0, (d ? d.h : 1.94) - this.aimK * 0.08 - this.landK * 0.35 - P.dodgeT * 0.3, 0));
+    // Pivot follows smoothly behind his upper torso/shoulder
+    const target = d?.target ? d.target.clone() : P.pos.clone().add(new V3(0, (d ? d.h : 1.84) - this.aimK * 0.06 - this.landK * 0.35 - P.dodgeT * 0.3, 0));
     const lam = d ? 40 : lerp(13, 6.8, clamp(spN / 5 + this.dodgeK, 0, 1)) + this.aimK * 5;
     this.pivot.lerp(target, 1 - Math.exp(-lam * dt));
 

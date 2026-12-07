@@ -19,6 +19,7 @@ const AUDIO_FILES: Record<string, string> = {
   jumpClank: 'audio/armor_jump_clank.mp3',
   rustyCreak: 'audio/armor_rusty_creak.mp3',
   thickGroan: 'audio/armor_thick_groan.mp3',
+  shotgunBlast: 'audio/shotgun_blast.mp3',
   cDeep: 'audio/creature_deep.mp3',
   cStomach: 'audio/creature_stomach.mp3',
   cDistorted: 'audio/creature_distorted.mp3',
@@ -482,7 +483,13 @@ export class Sfx {
       this.ambGain.gain.setValueAtTime(0.28, t);
       this.ambGain.gain.linearRampToValueAtTime(1.0, t + 1.6);
     }
-    // Layer 1: Analog-saturated heavy 12-gauge sub-bass cannon punch
+    // Play real recorded shotgun blast audio (+ subtle sub-bass floor punch!)
+    const playedReal = this.playSlice('shotgunBlast', 2.4, 1.25, 0.96 + Math.random() * 0.08, 0.52, 0, true);
+    if (playedReal) {
+      this.tone(68, 20, 0.48, 0.45, 'sine', 0, 0.42);
+      return;
+    }
+    // Procedural fallback if real audio hasn't finished decoding yet
     const shaper = c.createWaveShaper(); shaper.curve = this.satCurve;
     const satG = c.createGain(); satG.gain.value = 0.85;
     shaper.connect(satG); this.out(satG, 0.55);
@@ -494,12 +501,9 @@ export class Sfx {
       g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
       o.connect(g); g.connect(shaper); o.start(t); o.stop(t + dur + 0.05);
     }
-    // Layer 2: Supersonic transient crack + deep gunpowder body roar
     this.nz(0.055, 'highpass', 1900, 1200, 0.7, 0.95, 0, 0.45, 0.001);
     this.nz(0.48, 'lowpass', 3400, 145, 0.85, 1.0, 0, 0.75, 0.002);
-    // Layer 3: Heavy steel receiver kick clank
     this.playSlice('jumpClank', 0.28, 0.34, 0.78, 0.35, 0.012);
-    // Layer 4: Rolling deep concrete hall echo tail
     this.nz(2.3, 'lowpass', 680, 75, 0.7, 0.44, 0.05, 1.0, 0.04);
     this.pump(0.55);
   }
