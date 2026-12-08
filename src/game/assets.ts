@@ -218,25 +218,11 @@ const done = new WeakSet<any>();
 export function tuneArmor(m: THREE.MeshStandardMaterial, maxAniso = 16) {
   if (done.has(m)) return; done.add(m);
   for (const t of [m.map, m.normalMap, m.metalnessMap, m.roughnessMap]) if (t) { t.anisotropy = maxAniso; t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.needsUpdate = true; }
-  // Restore clean original bronze-steel armor material (no fwidth/grime/dent surface artifacts!)
-  m.envMapIntensity = 1.45;
-  m.roughness = 0.86;
+  // Preserve authentic PBR base color, roughness, metallic & normal maps of the new armor
+  m.envMapIntensity = 1.25;
+  m.roughness = 1.0;
   m.metalness = 1.0;
-  m.normalScale.set(1.15, 1.15);
-  m.onBeforeCompile = (sh) => {
-    sh.fragmentShader = sh.fragmentShader
-      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-        // Give metallic armor plates a subtle brushed-steel sheen while leaving crimson cloth matte
-        float isCloth = smoothstep(0.18, 0.45, diffuseColor.r - max(diffuseColor.g, diffuseColor.b));
-        roughnessFactor = mix(clamp(roughnessFactor * 0.80, 0.24, 0.92), clamp(roughnessFactor * 1.08, 0.65, 1.0), isCloth);`)
-      .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>
-        float isClothM = smoothstep(0.18, 0.45, diffuseColor.r - max(diffuseColor.g, diffuseColor.b));
-        metalnessFactor = mix(clamp(metalnessFactor * 1.12 + 0.12, 0.0, 0.94), metalnessFactor * 0.2, isClothM);`)
-      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-        { vec3 dc = diffuseColor.rgb; float warm = smoothstep(0.5, 0.85, dc.r) * smoothstep(0.22, 0.5, dc.g) * (1.0 - smoothstep(0.18, 0.5, dc.b));
-          totalEmissiveRadiance += vec3(1.0, 0.55, 0.12) * warm * 7.0; }`);
-  };
-  m.customProgramCacheKey = () => 'armor-amber-steel';
+  m.normalScale.set(1.0, 1.0);
 }
 
 export function enemyMaterial(base: THREE.MeshStandardMaterial) {
