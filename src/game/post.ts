@@ -114,6 +114,8 @@ const CinematicShader = {
       col = mix(vec3(lum), col, 0.94);
       // balanced dark horror grade: clean neutral shadows, subtle steel contrast (no oversaturated red wash!)
       col *= vec3(1.01, 0.995, 0.985);
+      col = mix(col, col * vec3(0.90, 0.97, 1.10), (1.0 - smoothstep(0.0, 0.32, lum)) * 0.4);
+      col = mix(col, col * vec3(1.10, 0.98, 0.90), smoothstep(0.45, 1.0, lum) * 0.25);
       col += vec3(0.004, 0.003, 0.004) * (1.0 - smoothstep(0.0, 0.5, lum));
       col = mix(col, col * col * (3.0 - 2.0 * min(col, vec3(1.0))), 0.24);
       col *= 1.0 - (uVig + uAimBlur * 0.14 + uVhs * 0.14) * smoothstep(0.18, 0.85, r2 * 2.2);

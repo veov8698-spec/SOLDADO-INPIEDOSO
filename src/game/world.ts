@@ -6,12 +6,12 @@ const n = new THREE.Vector3();
 /** analytic raycast against the closed studio (room planes + collision blocks) */
 export function rayWorld(o: THREE.Vector3, d: THREE.Vector3, max: number, includeFloor = true): Hit | null {
   let best = max; let bn: THREE.Vector3 | null = null;
-  const H = ROOM.half, HH = ROOM.height;
+  const H = ROOM.half, HX = ROOM.halfX, HH = ROOM.height;
   const plane = (axis: 'x' | 'y' | 'z', val: number, nx: number, ny: number, nz: number) => {
     const dv = d[axis]; if (Math.abs(dv) < 1e-6) return; const t = (val - o[axis]) / dv;
     if (t > 0.001 && t < best) { best = t; bn = n.set(nx, ny, nz).clone(); }
   };
-  plane('x', H, -1, 0, 0); plane('x', -H, 1, 0, 0); plane('z', H, 0, 0, -1); plane('z', -H, 0, 0, 1); plane('y', HH, 0, -1, 0);
+  plane('x', HX, -1, 0, 0); plane('x', -HX, 1, 0, 0); plane('z', H, 0, 0, -1); plane('z', -H, 0, 0, 1); plane('y', HH, 0, -1, 0);
   if (includeFloor) plane('y', 0, 0, 1, 0);
   for (const b of OBSTACLES) {
     const min = [b.x - b.hx, 0, b.z - b.hz], max_ = [b.x + b.hx, b.h, b.z + b.hz];
@@ -28,7 +28,7 @@ export function rayWorld(o: THREE.Vector3, d: THREE.Vector3, max: number, includ
 }
 /** push a circle (x,z) out of blocks and keep inside room */
 export function collideCircle(p: THREE.Vector3, r: number) {
-  const lim = ROOM.half - r - 0.3; p.x = Math.max(-lim, Math.min(lim, p.x)); p.z = Math.max(-lim, Math.min(lim, p.z));
+  const lim = ROOM.half - r - 0.3, limX = ROOM.halfX - r - 0.3; p.x = Math.max(-limX, Math.min(limX, p.x)); p.z = Math.max(-lim, Math.min(lim, p.z));
   for (const b of OBSTACLES) {
     const cx = Math.max(b.x - b.hx, Math.min(p.x, b.x + b.hx)), cz = Math.max(b.z - b.hz, Math.min(p.z, b.z + b.hz));
     const dx = p.x - cx, dz = p.z - cz; const d2 = dx * dx + dz * dz;

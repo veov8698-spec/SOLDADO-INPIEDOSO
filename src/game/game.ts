@@ -42,7 +42,7 @@ export const hud = {
 export class Game {
   renderer: THREE.WebGLRenderer; scene = new THREE.Scene(); camera: THREE.PerspectiveCamera;
   studio!: Studio; fx!: FX; post!: Post; input: Input; player!: Player; enemies: Enemy[] = []; creature: Creature | null = null; assets!: Assets; ctx!: Ctx;
-  camYaw = 0; camPitch = 0.13; camDist = 2.0; pivot = new V3(0, 1.84, -9); camPos = new V3(); aimK = 0; diagK = 0; sprintK = 0; dodgeK = 0; fovCur = 54; shotFov = 0;
+  camYaw = 0; camPitch = 0.13; camDist = 2.0; pivot = new V3(0, 1.84, -12); camPos = new V3(); aimK = 0; diagK = 0; sprintK = 0; dodgeK = 0; fovCur = 54; shotFov = 0;
   hitStopT = 0; shakeAmt = 0; walkShake = 0; kickV = 0; kick = 0; bump = 0; bumpV = 0; lastSteps = 0; lastYaw = 0; lastPitch = 0; hasLastCam = false; landK = 0;
   blast = 0; blastT = 0; blastWorld = new V3();
   dodgeWave = 0; dodgeWaveT = 0; dodgeWorld = new V3(); runK = 0;
@@ -61,8 +61,8 @@ export class Game {
   constructor(public canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
     this.renderer.info.autoReset = false;
-    this.renderer.shadowMap.enabled = true; this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping; this.renderer.toneMappingExposure = 0.78;
+    this.renderer.shadowMap.enabled = true; this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping; this.renderer.toneMappingExposure = 1.0;
     this.camera = new THREE.PerspectiveCamera(54, 1, 0.08, 140);
     this.input = new Input(canvas);
     this.scene.add(this.camera); (window as any).__S = SETTINGS;

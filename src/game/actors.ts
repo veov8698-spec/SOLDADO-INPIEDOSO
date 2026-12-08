@@ -55,7 +55,7 @@ const hipHolsterQ = () => new Q4().setFromAxisAngle(new V3(1, 0, 0), HOLSTER.til
 
 export class Player {
   ch: Character; shotgun: THREE.Group; axe: THREE.Group | null = null;
-  pos = new V3(0, 0, -9); yaw = 0; vel = new V3(); vy = 0; grounded = true;
+  pos = new V3(0, 0, -12); yaw = 0; vel = new V3(); vy = 0; grounded = true;
   hp = 100; stam = 100; ammo = 8; reserve = 40; dead = false; deadT = 0;
   time = 0; heldT = 0; exhausted = false; stamDelay = 0;
   gunHold = 1; gunTgt = 1; axeHold = 0; axeTgt = 0; manualHolster = false; combatFocusT = 0;
@@ -486,7 +486,7 @@ export class Player {
   }
   fireQ = 0;
 
-  respawn(ctx: Ctx) { this.dead = false; this.hp = 100; this.stam = 100; this.ammo = 8; this.reserve = 40; this.pos.set(0, 0, -9); this.vel.set(0, 0, 0); this.ch.holder.rotation.x = 0; ctx.msg('Renascido'); this.iframes = 1.5; }
+  respawn(ctx: Ctx) { this.dead = false; this.hp = 100; this.stam = 100; this.ammo = 8; this.reserve = 40; this.pos.set(0, 0, -12); this.vel.set(0, 0, 0); this.ch.holder.rotation.x = 0; ctx.msg('Renascido'); this.iframes = 1.5; }
 }
 
 export class Enemy {
